@@ -1,0 +1,107 @@
+import type { Request, Response } from "express";
+import { asyncHandler } from "../../middlewares/async-handler.ts";
+import {
+  parseCreateDonationRequest,
+  parseDonationRequestListQuery,
+  parseMongoIdParam,
+  parseMyDonationRequestsQuery,
+  parseUpdateDonationRequest,
+} from "./donation-request.validation.ts";
+import {
+  createDonationRequest,
+  deleteDonationRequest,
+  getDonationRequestById,
+  getDonationRequests,
+  getMyDonationRequests,
+  updateDonationRequest,
+} from "./donation-request.service.ts";
+
+/*
+ * Authorization note (JWT is intentionally NOT implemented yet):
+ * - Identity fields (requesterId/requesterName/requesterEmail) currently come
+ *   from validated request data for storage/filtering only.
+ * - A client-supplied `role` is never read or trusted anywhere in this module,
+ *   and `status` on create is always forced to "pending" by the server.
+ * When JWT middleware is added (see donation-request.routes.ts), read the
+ * verified user from the token here, ignore body-supplied identity, and pass
+ * the user id into the service for ownership-filtered queries.
+ */
+
+export const createDonationRequestHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const input = parseCreateDonationRequest(req.body);
+    const data = await createDonationRequest(input);
+    res.status(201).json({
+      success: true,
+      message: "Donation request created successfully.",
+      data,
+    });
+  },
+);
+
+export const getDonationRequestsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const query = parseDonationRequestListQuery(req.query);
+    const result = await getDonationRequests(query);
+    res.status(200).json({
+      success: true,
+      data: result.items,
+      meta: {
+        page: result.page,
+        limit: result.limit,
+        total: result.total,
+        totalPages: result.totalPages,
+      },
+    });
+  },
+);
+
+export const getMyDonationRequestsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const query = parseMyDonationRequestsQuery(req.query);
+    const result = await getMyDonationRequests(query);
+    res.status(200).json({
+      success: true,
+      data: result.items,
+      meta: {
+        page: result.page,
+        limit: result.limit,
+        total: result.total,
+        totalPages: result.totalPages,
+      },
+    });
+  },
+);
+
+export const getDonationRequestByIdHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const id = parseMongoIdParam(req.params.id);
+    const data = await getDonationRequestById(id);
+    res.status(200).json({ success: true, data });
+  },
+);
+
+export const updateDonationRequestHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const id = parseMongoIdParam(req.params.id);
+    const patch = parseUpdateDonationRequest(req.body);
+    const data = await updateDonationRequest(id, patch);
+    res.status(200).json({
+      success: true,
+      message: "Donation request updated successfully.",
+      data,
+    });
+  },
+);
+
+export const deleteDonationRequestHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const id = parseMongoIdParam(req.params.id);
+    const data = await deleteDonationRequest(id);
+    res.status(200).json({
+      success: true,
+      message: "Donation request deleted successfully.",
+      data,
+    });
+  },
+);
