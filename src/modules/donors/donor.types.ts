@@ -16,6 +16,8 @@ export interface DonorUserDocument {
   upazila?: string;
   role?: string;
   status?: string;
+  // Better Auth Admin Plugin field: banned users must never appear as donors.
+  banned?: boolean;
 }
 
 /** Public donor shape returned by the API (never includes private account data). */

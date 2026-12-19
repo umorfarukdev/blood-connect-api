@@ -41,11 +41,14 @@ function toResponse(doc: DonorUserDocument): DonorResponse | null {
 
 export async function getDonors(query: DonorListQuery): Promise<DonorListResult> {
   // Public search shows ACTIVE donors only: role "donor", status "active",
-  // and a complete public profile (blood group, district, upazila).
+  // not banned via the Better Auth Admin Plugin, and a complete public
+  // profile (blood group, district, upazila).
   // This is enforced here in the query itself, never by the frontend.
+  // `banned: { $ne: true }` also matches documents without the field yet.
   const filter: Filter<DonorUserDocument> = {
     role: "donor",
     status: "active",
+    banned: { $ne: true },
     bloodGroup: { $exists: true, $type: "string", $ne: "" },
     district: { $exists: true, $type: "string", $ne: "" },
     upazila: { $exists: true, $type: "string", $ne: "" },
