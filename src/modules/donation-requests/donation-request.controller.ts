@@ -5,6 +5,7 @@ import {
   parseDonationRequestListQuery,
   parseMongoIdParam,
   parseMyDonationRequestsQuery,
+  parseOptionalRequesterIdQuery,
   parseUpdateDonationRequest,
 } from "./donation-request.validation.ts";
 import {
@@ -85,7 +86,8 @@ export const updateDonationRequestHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const id = parseMongoIdParam(req.params.id);
     const patch = parseUpdateDonationRequest(req.body);
-    const data = await updateDonationRequest(id, patch);
+    const ownerRequesterId = parseOptionalRequesterIdQuery(req.query);
+    const data = await updateDonationRequest(id, patch, ownerRequesterId);
     res.status(200).json({
       success: true,
       message: "Donation request updated successfully.",
@@ -97,7 +99,8 @@ export const updateDonationRequestHandler = asyncHandler(
 export const deleteDonationRequestHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const id = parseMongoIdParam(req.params.id);
-    const data = await deleteDonationRequest(id);
+    const ownerRequesterId = parseOptionalRequesterIdQuery(req.query);
+    const data = await deleteDonationRequest(id, ownerRequesterId);
     res.status(200).json({
       success: true,
       message: "Donation request deleted successfully.",

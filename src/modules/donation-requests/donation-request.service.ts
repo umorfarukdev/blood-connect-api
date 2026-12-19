@@ -34,6 +34,8 @@ function toResponse(doc: DonationRequestDocument): DonationRequestResponse {
     donationTime: doc.donationTime,
     requestMessage: doc.requestMessage,
     status: doc.status,
+    ...(doc.donorName ? { donorName: doc.donorName } : {}),
+    ...(doc.donorEmail ? { donorEmail: doc.donorEmail } : {}),
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
   };
@@ -115,10 +117,36 @@ export async function getMyDonationRequests(
 export async function updateDonationRequest(
   id: ObjectId,
   patch: UpdateDonationRequestInput,
+  ownerRequesterId?: ObjectId,
 ): Promise<DonationRequestResponse> {
-  // TODO(JWT): once JWT exists, add an ownership filter here, e.g.
-  // { _id: id, requesterId: verifiedUserObjectId } (or an admin check),
-  // so users can only update their own requests.
+  // TODO(JWT): once JWT exists, derive owner from the verified token.
+  // For now, when requesterId is provided (donor dashboard actions), enforce ownership.
+  const existing = await collection().findOne({ _id: id });
+  if (!existing) {
+    throw new AppError(404, "Donation request not found.");
+  }
+
+  if (ownerRequesterId && existing.requesterId.toString() !== ownerRequesterId.toString()) {
+    throw new AppError(403, "You can only modify your own donation request.");
+  }
+
+  // Prevent changes to completed/canceled requests.
+  if (existing.status === "done" || existing.status === "canceled") {
+    throw new AppError(400, "Completed or canceled requests cannot be changed.");
+  }
+
+  // Validate status transitions when status is being changed.
+  if (patch.status && patch.status !== existing.status) {
+    const from = existing.status;
+    const to = patch.status;
+    const allowed =
+      (from === "pending" && (to === "inprogress" || to === "canceled")) ||
+      (from === "inprogress" && (to === "done" || to === "canceled"));
+    if (!allowed) {
+      throw new AppError(400, `Cannot change status from ${from} to ${to}.`);
+    }
+  }
+
   const updated = await collection().findOneAndUpdate(
     { _id: id },
     { $set: { ...patch, updatedAt: new Date() } },
@@ -133,10 +161,18 @@ export async function updateDonationRequest(
 
 export async function deleteDonationRequest(
   id: ObjectId,
+  ownerRequesterId?: ObjectId,
 ): Promise<DonationRequestResponse> {
-  // TODO(JWT): add the same ownership filter here as in updateDonationRequest.
-  const deleted = await collection().findOneAndDelete({ _id: id });
+  // TODO(JWT): derive owner from verified token.
+  const existing = await collection().findOne({ _id: id });
+  if (!existing) {
+    throw new AppError(404, "Donation request not found.");
+  }
+  if (ownerRequesterId && existing.requesterId.toString() !== ownerRequesterId.toString()) {
+    throw new AppError(403, "You can only delete your own donation request.");
+  }
 
+  const deleted = await collection().findOneAndDelete({ _id: id });
   if (!deleted) {
     throw new AppError(404, "Donation request not found.");
   }

@@ -30,6 +30,9 @@ export interface DonationRequestDocument {
   donationTime: string;
   requestMessage: string;
   status: DonationRequestStatus;
+  /** Donor who accepted the request (set when status becomes inprogress). */
+  donorName?: string;
+  donorEmail?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -50,6 +53,8 @@ export interface DonationRequestResponse {
   donationTime: string;
   requestMessage: string;
   status: DonationRequestStatus;
+  donorName?: string;
+  donorEmail?: string;
   createdAt: string;
   updatedAt: string;
 }

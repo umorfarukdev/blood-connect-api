@@ -43,6 +43,8 @@ export interface UpdateDonationRequestInput {
   donationTime?: string;
   requestMessage?: string;
   status?: DonationRequestStatus;
+  donorName?: string;
+  donorEmail?: string;
 }
 
 export interface DonationRequestListQuery {
@@ -286,6 +288,24 @@ export function parseUpdateDonationRequest(body: unknown): UpdateDonationRequest
     }
   }
 
+  // Optional donor info (used when a request moves to inprogress).
+  if (data.donorName !== undefined) {
+    if (typeof data.donorName !== "string" || data.donorName.trim() === "") {
+      errors.donorName = "donorName must be a non-empty string.";
+    } else if (data.donorName.trim().length > 100) {
+      errors.donorName = "donorName must be at most 100 characters.";
+    } else {
+      patch.donorName = data.donorName.trim();
+    }
+  }
+  if (data.donorEmail !== undefined) {
+    if (typeof data.donorEmail !== "string" || !EMAIL_PATTERN.test(data.donorEmail.trim())) {
+      errors.donorEmail = "donorEmail must be a valid email address.";
+    } else {
+      patch.donorEmail = data.donorEmail.trim().toLowerCase();
+    }
+  }
+
   throwIfErrors(errors);
 
   if (Object.keys(patch).length === 0) {
@@ -293,6 +313,17 @@ export function parseUpdateDonationRequest(body: unknown): UpdateDonationRequest
   }
 
   return patch;
+}
+
+/** Optional ownership id for donor actions (pre-JWT). */
+export function parseOptionalRequesterIdQuery(query: unknown): ObjectId | undefined {
+  const data = asRecord(query, "Query must be an object.");
+  const raw = readQueryString(data.requesterId, "requesterId", {} as FieldErrors);
+  if (raw === undefined) return undefined;
+  if (!isValidObjectIdString(raw)) {
+    throw new AppError(400, "requesterId must be a valid MongoDB ObjectId.");
+  }
+  return new ObjectId(raw);
 }
 
 function readQueryString(
