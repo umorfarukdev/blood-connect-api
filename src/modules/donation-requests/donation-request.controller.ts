@@ -87,7 +87,8 @@ export const updateDonationRequestHandler = asyncHandler(
     const id = parseMongoIdParam(req.params.id);
     const patch = parseUpdateDonationRequest(req.body);
     const ownerRequesterId = parseOptionalRequesterIdQuery(req.query);
-    const data = await updateDonationRequest(id, patch, ownerRequesterId);
+    const role = req.query.role as string | undefined;
+    const data = await updateDonationRequest(id, patch, ownerRequesterId, role);
     res.status(200).json({
       success: true,
       message: "Donation request updated successfully.",
@@ -100,7 +101,8 @@ export const deleteDonationRequestHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const id = parseMongoIdParam(req.params.id);
     const ownerRequesterId = parseOptionalRequesterIdQuery(req.query);
-    const data = await deleteDonationRequest(id, ownerRequesterId);
+    const role = req.query.role as string | undefined;
+    const data = await deleteDonationRequest(id, ownerRequesterId, role);
     res.status(200).json({
       success: true,
       message: "Donation request deleted successfully.",

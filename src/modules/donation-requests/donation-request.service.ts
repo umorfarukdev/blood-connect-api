@@ -118,20 +118,31 @@ export async function updateDonationRequest(
   id: ObjectId,
   patch: UpdateDonationRequestInput,
   ownerRequesterId?: ObjectId,
+  role?: string,
 ): Promise<DonationRequestResponse> {
-  // TODO(JWT): once JWT exists, derive owner from the verified token.
-  // For now, when requesterId is provided (donor dashboard actions), enforce ownership.
+  // TODO(JWT): once JWT exists, derive owner and role from the verified token.
+  // For now, when requesterId is provided (donor/dashboard actions), enforce ownership.
   const existing = await collection().findOne({ _id: id });
   if (!existing) {
     throw new AppError(404, "Donation request not found.");
   }
 
-  if (ownerRequesterId && existing.requesterId.toString() !== ownerRequesterId.toString()) {
+  // Role-based access control:
+  // - Admins can do anything
+  // - Volunteers can only update status (done/canceled), not delete or edit other fields
+  // - Donors can only modify their own requests
+  const isAdmin = role === "admin";
+  const isVolunteer = role === "volunteer";
+
+  if (!isAdmin && ownerRequesterId && existing.requesterId.toString() !== ownerRequesterId.toString()) {
     throw new AppError(403, "You can only modify your own donation request.");
   }
 
-  // Prevent changes to completed/canceled requests.
-  if (existing.status === "done" || existing.status === "canceled") {
+  // Prevent changes to completed/canceled requests (except volunteers can cancel inprogress)
+  const statusRestriction = isVolunteer
+    ? existing.status !== "inprogress" // volunteers can only act on inprogress
+    : existing.status === "done" || existing.status === "canceled"; // admins/donors can't change done/canceled
+  if (statusRestriction && !isAdmin) {
     throw new AppError(400, "Completed or canceled requests cannot be changed.");
   }
 
@@ -162,14 +173,27 @@ export async function updateDonationRequest(
 export async function deleteDonationRequest(
   id: ObjectId,
   ownerRequesterId?: ObjectId,
+  role?: string,
 ): Promise<DonationRequestResponse> {
-  // TODO(JWT): derive owner from verified token.
+  // TODO(JWT): derive owner and role from verified token.
   const existing = await collection().findOne({ _id: id });
   if (!existing) {
     throw new AppError(404, "Donation request not found.");
   }
-  if (ownerRequesterId && existing.requesterId.toString() !== ownerRequesterId.toString()) {
+
+  // Role-based access control:
+  // - Only admins can delete any request
+  // - Volunteers and donors can only delete their own requests
+  const isAdmin = role === "admin";
+  const isVolunteer = role === "volunteer";
+
+  if (!isAdmin && ownerRequesterId && existing.requesterId.toString() !== ownerRequesterId.toString()) {
     throw new AppError(403, "You can only delete your own donation request.");
+  }
+
+  // Volunteers cannot delete requests at all
+  if (!isAdmin && isVolunteer) {
+    throw new AppError(403, "Volunteers cannot delete donation requests.");
   }
 
   const deleted = await collection().findOneAndDelete({ _id: id });
