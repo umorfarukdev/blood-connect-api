@@ -33,7 +33,8 @@ import {
 export const createDonationRequestHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const input = parseCreateDonationRequest(req.body);
-    const data = await createDonationRequest(input);
+    const role = parseRoleQuery(req.query);
+    const data = await createDonationRequest(input, role);
     res.status(201).json({
       success: true,
       message: "Donation request created successfully.",

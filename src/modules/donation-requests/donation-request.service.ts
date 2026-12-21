@@ -65,7 +65,14 @@ async function findWithPagination(
 
 export async function createDonationRequest(
   input: CreateDonationRequestInput,
+  role?: string,
 ): Promise<DonationRequestResponse> {
+  // Role-based access control (role comes from the validated query, pre-JWT):
+  // volunteers manage status only and can never create donation requests.
+  if (role === "volunteer") {
+    throw new AppError(403, "Volunteers cannot create donation requests.");
+  }
+
   const now = new Date();
   // Status is always set by the server here; any client-sent status is ignored.
   const doc: DonationRequestDocument = {
