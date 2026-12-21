@@ -326,6 +326,24 @@ export function parseOptionalRequesterIdQuery(query: unknown): ObjectId | undefi
   return new ObjectId(raw);
 }
 
+export type DonationRequestRole = "admin" | "volunteer" | "donor";
+
+/**
+ * Optional pre-JWT role from the query, used for role-based enforcement in
+ * the service. Validated against the known roles. After JWT is added this
+ * must come from the verified token instead.
+ */
+export function parseRoleQuery(query: unknown): DonationRequestRole | undefined {
+  const data = asRecord(query, "Query must be an object.");
+  const raw = readQueryString(data.role, "role", {} as FieldErrors);
+  if (raw === undefined) return undefined;
+  const normalized = raw.toLowerCase();
+  if (normalized !== "admin" && normalized !== "volunteer" && normalized !== "donor") {
+    throw new AppError(400, "role must be one of: admin, volunteer, donor.");
+  }
+  return normalized;
+}
+
 function readQueryString(
   value: unknown,
   field: string,

@@ -127,22 +127,41 @@ export async function updateDonationRequest(
     throw new AppError(404, "Donation request not found.");
   }
 
-  // Role-based access control:
-  // - Admins can do anything
-  // - Volunteers can only update status (done/canceled), not delete or edit other fields
-  // - Donors can only modify their own requests
+  // Role-based access control (role comes from the validated query, pre-JWT):
+  // - Admins can do anything.
+  // - Volunteers can only change the status (plus the donor info saved when
+  //   confirming a pending request) — never recipient/request fields.
+  // - Donors may only modify their own requests; without a requesterId the
+  //   only allowed action is confirming a pending donation.
   const isAdmin = role === "admin";
   const isVolunteer = role === "volunteer";
+  const isConfirming = patch.status === "inprogress" && existing.status === "pending";
+  const confirmOnlyPatch = Object.keys(patch).every(
+    (key) => key === "status" || key === "donorName" || key === "donorEmail",
+  );
 
-  if (!isAdmin && ownerRequesterId && existing.requesterId.toString() !== ownerRequesterId.toString()) {
-    throw new AppError(403, "You can only modify your own donation request.");
+  if (isVolunteer && !isAdmin) {
+    const volunteerKeys = isConfirming
+      ? ["status", "donorName", "donorEmail"]
+      : ["status"];
+    const disallowed = Object.keys(patch).filter(
+      (key) => !volunteerKeys.includes(key),
+    );
+    if (disallowed.length > 0) {
+      throw new AppError(403, "Volunteers can only update the donation status.");
+    }
+  } else if (!isAdmin) {
+    if (!ownerRequesterId) {
+      if (!isConfirming || !confirmOnlyPatch) {
+        throw new AppError(403, "requesterId is required for this action.");
+      }
+    } else if (existing.requesterId.toString() !== ownerRequesterId.toString()) {
+      throw new AppError(403, "You can only modify your own donation request.");
+    }
   }
 
-  // Prevent changes to completed/canceled requests (except volunteers can cancel inprogress)
-  const statusRestriction = isVolunteer
-    ? existing.status !== "inprogress" // volunteers can only act on inprogress
-    : existing.status === "done" || existing.status === "canceled"; // admins/donors can't change done/canceled
-  if (statusRestriction && !isAdmin) {
+  // Completed/canceled requests are final (admins may still act on them).
+  if (!isAdmin && (existing.status === "done" || existing.status === "canceled")) {
     throw new AppError(400, "Completed or canceled requests cannot be changed.");
   }
 
@@ -181,19 +200,24 @@ export async function deleteDonationRequest(
     throw new AppError(404, "Donation request not found.");
   }
 
-  // Role-based access control:
-  // - Only admins can delete any request
-  // - Volunteers and donors can only delete their own requests
+  // Role-based access control (role comes from the validated query, pre-JWT):
+  // - Only admins can delete any request.
+  // - Volunteers can never delete requests (enforced here, not just in the UI).
+  // - Donors can only delete their own requests (requesterId required).
   const isAdmin = role === "admin";
   const isVolunteer = role === "volunteer";
 
-  if (!isAdmin && ownerRequesterId && existing.requesterId.toString() !== ownerRequesterId.toString()) {
-    throw new AppError(403, "You can only delete your own donation request.");
+  if (isVolunteer && !isAdmin) {
+    throw new AppError(403, "Volunteers cannot delete donation requests.");
   }
 
-  // Volunteers cannot delete requests at all
-  if (!isAdmin && isVolunteer) {
-    throw new AppError(403, "Volunteers cannot delete donation requests.");
+  if (!isAdmin) {
+    if (!ownerRequesterId) {
+      throw new AppError(403, "requesterId is required to delete a donation request.");
+    }
+    if (existing.requesterId.toString() !== ownerRequesterId.toString()) {
+      throw new AppError(403, "You can only delete your own donation request.");
+    }
   }
 
   const deleted = await collection().findOneAndDelete({ _id: id });

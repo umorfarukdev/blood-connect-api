@@ -6,6 +6,7 @@ import {
   parseMongoIdParam,
   parseMyDonationRequestsQuery,
   parseOptionalRequesterIdQuery,
+  parseRoleQuery,
   parseUpdateDonationRequest,
 } from "./donation-request.validation.ts";
 import {
@@ -21,11 +22,12 @@ import {
  * Authorization note (JWT is intentionally NOT implemented yet):
  * - Identity fields (requesterId/requesterName/requesterEmail) currently come
  *   from validated request data for storage/filtering only.
- * - A client-supplied `role` is never read or trusted anywhere in this module,
- *   and `status` on create is always forced to "pending" by the server.
- * When JWT middleware is added (see donation-request.routes.ts), read the
- * verified user from the token here, ignore body-supplied identity, and pass
- * the user id into the service for ownership-filtered queries.
+ * - `status` on create is always forced to "pending" by the server.
+ * - The `requesterId` and `role` query params are validated here (see
+ *   donation-request.validation.ts) and drive the pre-JWT ownership/role
+ *   enforcement inside the service. When JWT middleware is added (see
+ *   donation-request.routes.ts), both must be read from the verified token
+ *   instead of the query, and body-supplied identity must be ignored.
  */
 
 export const createDonationRequestHandler = asyncHandler(
@@ -87,7 +89,7 @@ export const updateDonationRequestHandler = asyncHandler(
     const id = parseMongoIdParam(req.params.id);
     const patch = parseUpdateDonationRequest(req.body);
     const ownerRequesterId = parseOptionalRequesterIdQuery(req.query);
-    const role = req.query.role as string | undefined;
+    const role = parseRoleQuery(req.query);
     const data = await updateDonationRequest(id, patch, ownerRequesterId, role);
     res.status(200).json({
       success: true,
@@ -101,7 +103,7 @@ export const deleteDonationRequestHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const id = parseMongoIdParam(req.params.id);
     const ownerRequesterId = parseOptionalRequesterIdQuery(req.query);
-    const role = req.query.role as string | undefined;
+    const role = parseRoleQuery(req.query);
     const data = await deleteDonationRequest(id, ownerRequesterId, role);
     res.status(200).json({
       success: true,
