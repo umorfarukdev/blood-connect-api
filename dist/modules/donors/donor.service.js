@@ -1,12 +1,10 @@
 import { db } from "../../config/db.js";
+import { escapeRegExp } from "../../lib/escape-regexp.js";
 import { BLOOD_GROUPS } from "../donation-requests/donation-request.types.js";
 // Donors live in the Better Auth "user" collection in the same database.
 // Reuses the existing MongoDB connection from config/db.ts (no new client).
 function collection() {
     return db.collection("user");
-}
-function escapeRegExp(value) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function isBloodGroup(value) {
     return BLOOD_GROUPS.includes(value);
@@ -46,8 +44,9 @@ export async function getDonors(query) {
     if (query.bloodGroup !== undefined) {
         filter.bloodGroup = query.bloodGroup;
     }
-    // District/upazila are free-text (no fixed dataset in this project), so
-    // match the whole value case-insensitively instead of exact letter case.
+    // District/upazila are stored as plain names (the frontend dropdowns use
+    // the bangladesh-geocode dataset), so match the whole value
+    // case-insensitively to also cover older free-text records.
     if (query.district !== undefined) {
         filter.district = { $regex: `^${escapeRegExp(query.district)}$`, $options: "i" };
     }

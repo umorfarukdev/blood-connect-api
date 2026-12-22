@@ -1,5 +1,6 @@
 import { db } from "../../config/db.js";
 import { AppError } from "../../lib/app-error.js";
+import { escapeRegExp } from "../../lib/escape-regexp.js";
 // Reuses the existing MongoDB connection from config/db.ts (no new client).
 function collection() {
     return db.collection("donationRequests");
@@ -65,10 +66,21 @@ export async function getDonationRequests(query) {
         filter.status = query.status;
     if (query.bloodGroup !== undefined)
         filter.bloodGroup = query.bloodGroup;
-    if (query.district !== undefined)
-        filter.district = query.district;
-    if (query.upazila !== undefined)
-        filter.upazila = query.upazila;
+    // District/upazila are stored as plain names; match case-insensitively so
+    // older free-text values (eg. "dhaka") still filter correctly — the same
+    // behaviour the public donor search already uses.
+    if (query.district !== undefined) {
+        filter.district = {
+            $regex: `^${escapeRegExp(query.district)}$`,
+            $options: "i",
+        };
+    }
+    if (query.upazila !== undefined) {
+        filter.upazila = {
+            $regex: `^${escapeRegExp(query.upazila)}$`,
+            $options: "i",
+        };
+    }
     return findWithPagination(filter, query.page, query.limit);
 }
 export async function getDonationRequestById(id) {

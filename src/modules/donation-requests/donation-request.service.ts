@@ -1,6 +1,7 @@
 import type { Filter, ObjectId } from "mongodb";
 import { db } from "../../config/db.ts";
 import { AppError } from "../../lib/app-error.ts";
+import { escapeRegExp } from "../../lib/escape-regexp.ts";
 import type {
   CreateDonationRequestInput,
   DonationRequestListQuery,
@@ -92,8 +93,21 @@ export async function getDonationRequests(
   const filter: Filter<DonationRequestDocument> = {};
   if (query.status !== undefined) filter.status = query.status;
   if (query.bloodGroup !== undefined) filter.bloodGroup = query.bloodGroup;
-  if (query.district !== undefined) filter.district = query.district;
-  if (query.upazila !== undefined) filter.upazila = query.upazila;
+  // District/upazila are stored as plain names; match case-insensitively so
+  // older free-text values (eg. "dhaka") still filter correctly — the same
+  // behaviour the public donor search already uses.
+  if (query.district !== undefined) {
+    filter.district = {
+      $regex: `^${escapeRegExp(query.district)}$`,
+      $options: "i",
+    };
+  }
+  if (query.upazila !== undefined) {
+    filter.upazila = {
+      $regex: `^${escapeRegExp(query.upazila)}$`,
+      $options: "i",
+    };
+  }
 
   return findWithPagination(filter, query.page, query.limit);
 }
