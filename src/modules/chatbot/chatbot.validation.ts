@@ -1,8 +1,9 @@
 import { AppError } from "../../lib/app-error.ts";
-import type { ChatMessage, ChatRequest } from "./chatbot.types.ts";
+import type { ChatMessage, ChatRequest, ChatRole } from "./chatbot.types.ts";
 
 const MAX_MESSAGE_LENGTH = 2000;
 const MAX_HISTORY_MESSAGES = 12;
+const ALLOWED_ROLES: readonly ChatRole[] = ["donor", "volunteer", "admin"];
 
 type FieldErrors = Record<string, string>;
 
@@ -76,6 +77,24 @@ function readHistory(
   return messages;
 }
 
+/**
+ * Optional role hint used only to tailor guidance text. It is validated
+ * here and never grants access to anything — all FAQ answers are static.
+ */
+function readRole(value: unknown, errors: FieldErrors): ChatRole | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (
+    typeof value !== "string" ||
+    !ALLOWED_ROLES.includes(value as ChatRole)
+  ) {
+    errors.role = 'role must be "donor", "volunteer", or "admin" when provided.';
+    return undefined;
+  }
+  return value as ChatRole;
+}
+
 /** Validates the chatbot request body or throws a 400 AppError. */
 export function parseChatBody(body: unknown): ChatRequest {
   const record = asRecord(body, "Request body must be an object.");
@@ -86,10 +105,11 @@ export function parseChatBody(body: unknown): ChatRequest {
     errors.message = errors.message ?? "message is required and cannot be empty.";
   }
   const history = readHistory(record.history, errors);
+  const role = readRole(record.role, errors);
 
   if (Object.keys(errors).length > 0) {
     throw new AppError(400, "Invalid chat request.", errors);
   }
 
-  return { message: message as string, history: history ?? [] };
+  return { message: message as string, history: history ?? [], role };
 }

@@ -1,11 +1,14 @@
 import { AppError } from "../../lib/app-error.ts";
-import type { ChatMessage, ChatReply } from "./chatbot.types.ts";
+import type { ChatMessage, ChatReply, ChatRole } from "./chatbot.types.ts";
+import { findFaqMatch, getFaqThreshold } from "./faq.matcher.ts";
 
 /*
- * Chatbot service: calls the Gemini REST API with plain `fetch`
- * (no extra package). The API key and model name come from backend
- * environment variables (GEMINI_API_KEY, GEMINI_AI_MODEL) and are
- * never sent to the frontend.
+ * Hybrid chatbot service:
+ *   1. FAQ knowledge base first (verified, deterministic, prioritized).
+ *   2. AI (Gemini REST via plain `fetch`, no extra package) as fallback.
+ *   3. Helpful fallback message when the AI is unavailable.
+ * API keys and model name come from backend env vars (GEMINI_API_KEY,
+ * GEMINI_AI_MODEL) and are never sent to the frontend.
  */
 
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -164,10 +167,10 @@ async function callGemini(
 }
 
 /** Asks the AI assistant one question with prior conversation context. */
-export async function askChatbot(
+async function askAi(
   message: string,
   history: ChatMessage[],
-): Promise<ChatReply> {
+): Promise<string> {
   const apiKey = readEnv("GEMINI_API_KEY");
   const model = readEnv("GEMINI_AI_MODEL");
 
@@ -192,5 +195,53 @@ export async function askChatbot(
   }
 
   const reply = await callGemini(apiKey, model, contents);
-  return { reply };
+  return reply;
+}
+
+/**
+ * Shown when the AI cannot be reached. Sticks to topics the FAQ covers and
+ * never invents an answer — the user gets verified guidance instead.
+ */
+const FALLBACK_ANSWER = [
+  "I can't reach my AI assistant right now, so I can only answer from my verified help topics.",
+  "Try one of the suggested questions below — I can help with eligibility, blood groups, preparation, the donation process, aftercare, donation frequency, request status, account questions, and funding.",
+  "For a personal medical concern, please consult a healthcare professional.",
+].join(" ");
+
+/**
+ * Hybrid entry point: FAQ knowledge base first (prioritized over AI),
+ * then the AI, then a helpful fallback. The role only tailors which
+ * guidance matches — it never unlocks data; all answers are static text.
+ */
+export async function askChatbot(
+  message: string,
+  history: ChatMessage[],
+  role?: ChatRole,
+): Promise<ChatReply> {
+  const { match, suggestions } = findFaqMatch(message, role);
+
+  // 1) Strong FAQ match → verified predefined answer (always beats AI).
+  if (match && match.score >= getFaqThreshold()) {
+    return {
+      answer: match.entry.answer,
+      source: "faq",
+      category: match.entry.category,
+      confidence: Number(match.score.toFixed(2)),
+      suggestions,
+    };
+  }
+
+  // 2) No reliable match → existing AI API with conversation context.
+  try {
+    const answer = await askAi(message, history);
+    return { answer, source: "ai", suggestions };
+  } catch (error) {
+    // 3) AI unavailable (missing key, quota, upstream down) → helpful fallback.
+    // Log server-side for ops; the user gets a friendly, non-leaky message.
+    console.error(
+      "[chatbot] AI unavailable, returning FAQ fallback:",
+      error instanceof Error ? error.message : error,
+    );
+    return { answer: FALLBACK_ANSWER, source: "fallback", suggestions };
+  }
 }

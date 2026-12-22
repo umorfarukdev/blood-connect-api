@@ -11,7 +11,7 @@ import { askChatbot } from "./chatbot.service.ts";
 export const askChatbotHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const chat = parseChatBody(req.body);
-    const result = await askChatbot(chat.message, chat.history);
+    const result = await askChatbot(chat.message, chat.history, chat.role);
     res.status(200).json({
       success: true,
       data: result,
