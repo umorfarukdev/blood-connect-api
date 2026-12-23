@@ -1,12 +1,18 @@
 import { Router } from "express";
 import SSLCommerzPayment from "sslcommerz-lts";
 import "dotenv/config";
+import { createPaymentHandler } from "./payment.controller.ts";
 
 const paymentsRouter = Router();
 
 // TODO(JWT): attach verifyAuth before these handlers once real payment
 // logic lands (initiation must run as the authenticated user). They are
 // intentionally open while they only return 501.
+
+// Save a funding contribution. The server always stores it as "unpaid" —
+// the status field in the body (if any) is ignored. Not wired to the
+// frontend yet; the funding page still uses mock data until then.
+paymentsRouter.post("/", createPaymentHandler);
 
 // Specific paths are declared before "/:id" so they are not parsed as an id.
 paymentsRouter.get("/init", (req, res) => {
@@ -48,9 +54,9 @@ paymentsRouter.get("/init", (req, res) => {
 
   sslcz.init(data).then((apiResponse) => {
     // Redirect the user to payment gateway
-    let GatewayPageURL = apiResponse.GatewayPageURL;
-    res.send({ success: true, url: GatewayPageURL, });
-    console.log("Redirecting to: ", GatewayPageURL);
+    const gatewayPageURL = apiResponse.GatewayPageURL;
+    res.send({ success: true, url: gatewayPageURL, res: apiResponse });
+    console.log("Redirecting to: ", gatewayPageURL);
   });
 });
 
