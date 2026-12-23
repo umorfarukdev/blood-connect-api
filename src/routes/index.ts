@@ -9,7 +9,7 @@ const router = Router();
 
 router.use("/donation-requests", donationRequestRouter);
 router.use("/donors", donorRouter);
-router.use("/payments", paymentRouter);
+router.use("/payment", paymentRouter);
 router.use("/profile", profileRouter);
 router.use("/chatbot", chatbotRouter);
 

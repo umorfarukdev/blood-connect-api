@@ -19,7 +19,7 @@ paymentsRouter.get("/init", (req, res) => {
   const data = {
     total_amount: 100,
     currency: "BDT",
-    tran_id: "REF123", // use unique tran_id for each api call
+    tran_id: "REF124", // use unique tran_id for each api call
     success_url: "http://localhost:3030/success",
     fail_url: "http://localhost:3030/fail",
     cancel_url: "http://localhost:3030/cancel",
@@ -46,18 +46,35 @@ paymentsRouter.get("/init", (req, res) => {
     ship_postcode: 1000,
     ship_country: "Bangladesh",
   };
+  console.log("[payment/init] starting SSLCommerz init", {
+    storeId: process.env.SSLCOMMERZ_STORE_ID ? "(set)" : "(missing)",
+    storePass: process.env.SSLCOMMERZ_STORE_PASS ? "(set)" : "(missing)",
+    isLive: process.env.SSLCOMMERZ_STORE_IS_LIVE === "true",
+  });
+
   const sslcz = new SSLCommerzPayment(
     process.env.SSLCOMMERZ_STORE_ID,
     process.env.SSLCOMMERZ_STORE_PASS,
     process.env.SSLCOMMERZ_STORE_IS_LIVE === "true",
   );
 
-  sslcz.init(data).then((apiResponse) => {
-    // Redirect the user to payment gateway
-    const gatewayPageURL = apiResponse.GatewayPageURL;
-    res.send({ success: true, url: gatewayPageURL, res: apiResponse });
-    console.log("Redirecting to: ", gatewayPageURL);
-  });
+  sslcz
+    .init(data)
+    .then((apiResponse) => {
+      // Redirect the user to payment gateway
+      const gatewayPageURL = apiResponse.GatewayPageURL;
+      console.log("[payment/init] SSLCommerz response:", apiResponse);
+      console.log("[payment/init] GatewayPageURL:", gatewayPageURL);
+      res.send({ success: true, url: gatewayPageURL, res: apiResponse });
+    })
+    .catch((error) => {
+      console.error("[payment/init] SSLCommerz init error:", error);
+      res.status(500).send({
+        success: false,
+        message: "SSLCommerz init failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
 });
 
 export default paymentsRouter;
