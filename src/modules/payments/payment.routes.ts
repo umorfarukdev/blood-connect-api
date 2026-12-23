@@ -2,6 +2,7 @@ import { Router } from "express";
 import SSLCommerzPayment from "sslcommerz-lts";
 import "dotenv/config";
 import { createPaymentHandler } from "./payment.controller.ts";
+import { randomUUID } from "crypto";
 
 const paymentsRouter = Router();
 
@@ -19,11 +20,11 @@ paymentsRouter.get("/init", (req, res) => {
   const data = {
     total_amount: 100,
     currency: "BDT",
-    tran_id: "REF124", // use unique tran_id for each api call
-    success_url: "http://localhost:3030/success",
-    fail_url: "http://localhost:3030/fail",
-    cancel_url: "http://localhost:3030/cancel",
-    ipn_url: "http://localhost:3030/ipn",
+    tran_id: `FUND${randomUUID()}`, // use unique tran_id for each api call
+    success_url: "http://localhost:3000/payment/success",
+    fail_url: "http://localhost:3000/payment/failure",
+    cancel_url: "http://localhost:3000/payment/cancel",
+    ipn_url: "http://localhost:3000/ipn",
     shipping_method: "Courier",
     product_name: "Computer.",
     product_category: "Electronic",
