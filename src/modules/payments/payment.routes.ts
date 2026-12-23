@@ -16,21 +16,43 @@ const paymentsRouter = Router();
 paymentsRouter.post("/", createPaymentHandler);
 
 // Specific paths are declared before "/:id" so they are not parsed as an id.
-paymentsRouter.get("/init", (req, res) => {
+paymentsRouter.post("/init", (req, res) => {
+  console.log("[payment/init] received body:", req.body);
+
+  const body = (req.body ?? {}) as {
+    amount?: unknown;
+    currency?: unknown;
+    organizationName?: unknown;
+    userId?: unknown;
+    name?: unknown;
+    email?: unknown;
+  };
+
+  const amount = Number(body.amount);
+  const totalAmount = Number.isFinite(amount) && amount > 0 ? amount : 100;
+  const currency = typeof body.currency === "string" && body.currency.trim() ? body.currency.trim() : "BDT";
+  const customerName = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Customer Name";
+  const customerEmail =
+    typeof body.email === "string" && body.email.trim() ? body.email.trim() : "customer@example.com";
+  const productName =
+    typeof body.organizationName === "string" && body.organizationName.trim()
+      ? body.organizationName.trim()
+      : "BloodConnect Funding";
+
   const data = {
-    total_amount: 100,
-    currency: "BDT",
-    tran_id: `FUND${randomUUID()}`, // use unique tran_id for each api call
+    total_amount: totalAmount,
+    currency,
+    tran_id: `txn_${randomUUID()}`, // use unique tran_id for each api call
     success_url: "http://localhost:3000/payment/success",
     fail_url: "http://localhost:3000/payment/failure",
     cancel_url: "http://localhost:3000/payment/cancel",
     ipn_url: "http://localhost:3000/ipn",
     shipping_method: "Courier",
-    product_name: "Computer.",
-    product_category: "Electronic",
+    product_name: productName,
+    product_category: "Donation",
     product_profile: "general",
-    cus_name: "Customer Name",
-    cus_email: "customer@example.com",
+    cus_name: customerName,
+    cus_email: customerEmail,
     cus_add1: "Dhaka",
     cus_add2: "Dhaka",
     cus_city: "Dhaka",
@@ -39,7 +61,7 @@ paymentsRouter.get("/init", (req, res) => {
     cus_country: "Bangladesh",
     cus_phone: "01711111111",
     cus_fax: "01711111111",
-    ship_name: "Customer Name",
+    ship_name: customerName,
     ship_add1: "Dhaka",
     ship_add2: "Dhaka",
     ship_city: "Dhaka",
