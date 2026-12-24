@@ -172,9 +172,9 @@ function throwIfErrors(errors: FieldErrors): void {
 
 /**
  * Validates a POST body and returns only whitelisted fields.
- * `status` and `role` sent by the client are ignored (status is set to
- * "pending" by the server). Requester identity comes from the verified
- * Better Auth session (server-side), never from the client body.
+ * `status`, `role` and identity fields sent by the client are ignored
+ * (status is set to "pending" by the server). Requester identity comes
+ * from the verified Better Auth JWT (req.authUser), never from the body.
  */
 export function parseCreateDonationRequest(
   body: unknown,
@@ -318,35 +318,6 @@ export function parseUpdateDonationRequest(body: unknown): UpdateDonationRequest
   }
 
   return patch;
-}
-
-/** Optional ownership id for donor actions (pre-JWT). */
-export function parseOptionalRequesterIdQuery(query: unknown): ObjectId | undefined {
-  const data = asRecord(query, "Query must be an object.");
-  const raw = readQueryString(data.requesterId, "requesterId", {} as FieldErrors);
-  if (raw === undefined) return undefined;
-  if (!isValidObjectIdString(raw)) {
-    throw new AppError(400, "requesterId must be a valid MongoDB ObjectId.");
-  }
-  return new ObjectId(raw);
-}
-
-export type DonationRequestRole = "admin" | "volunteer" | "donor";
-
-/**
- * Optional pre-JWT role from the query, used for role-based enforcement in
- * the service. Validated against the known roles. After JWT is added this
- * must come from the verified token instead.
- */
-export function parseRoleQuery(query: unknown): DonationRequestRole | undefined {
-  const data = asRecord(query, "Query must be an object.");
-  const raw = readQueryString(data.role, "role", {} as FieldErrors);
-  if (raw === undefined) return undefined;
-  const normalized = raw.toLowerCase();
-  if (normalized !== "admin" && normalized !== "volunteer" && normalized !== "donor") {
-    throw new AppError(400, "role must be one of: admin, volunteer, donor.");
-  }
-  return normalized;
 }
 
 function readQueryString(

@@ -1,18 +1,155 @@
 import { ObjectId } from "mongodb";
-export function verifyAuth(req, res, next) {
-    const { userId } = req.body;
-    if (!userId) {
-        return res.status(401).json({
-            success: false,
-            message: "Unauthenticated",
-        });
+import { db } from "../config/db.js";
+import { AppError } from "../lib/app-error.js";
+import { verifyJwtToken } from "./verifyAuth.js";
+function toDate(value) {
+    if (!value)
+        return null;
+    if (value instanceof Date)
+        return Number.isNaN(value.getTime()) ? null : value;
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+function normalizeRole(value) {
+    const role = typeof value === "string" ? value.trim().toLowerCase() : "";
+    if (role === "admin" || role === "volunteer" || role === "donor")
+        return role;
+    return "donor";
+}
+function isBlockedUser(user) {
+    const status = typeof user.status === "string" ? user.status.trim().toLowerCase() : "active";
+    if (status === "blocked")
+        return true;
+    if (user.banned === true) {
+        const expires = toDate(user.banExpires ?? undefined);
+        if (!expires)
+            return true; // banned with no expiry = blocked
+        return expires.getTime() > Date.now();
     }
-    if (!ObjectId.isValid(userId)) {
-        return res.status(400).json({
-            success: false,
-            message: "Invalid user ID.",
-        });
+    return false;
+}
+async function findUserById(userId) {
+    const userCollection = db.collection("user");
+    if (ObjectId.isValid(userId)) {
+        const byObjectId = await userCollection.findOne({ _id: new ObjectId(userId) });
+        if (byObjectId)
+            return byObjectId;
     }
-    req.userId = userId;
+    // Fallback for adapters storing string ids.
+    const byString = await userCollection.findOne({ _id: userId });
+    return byString;
+}
+/**
+ * Builds the attached auth user from the DB record.
+ * Role/status always come from MongoDB (never from client input or token
+ * claims), so blocked users and role changes are enforced immediately.
+ */
+function toAuthUser(user) {
+    return {
+        id: typeof user._id === "string" ? user._id : user._id.toString(),
+        role: normalizeRole(user.role),
+        status: isBlockedUser(user) ? "blocked" : "active",
+        name: typeof user.name === "string" ? user.name : "",
+        email: typeof user.email === "string" ? user.email : "",
+    };
+}
+/** Reads the Bearer token from the Authorization header (or null). */
+function readBearerToken(req) {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+        return null;
+    }
+    return authHeader.slice("Bearer ".length).trim() || null;
+}
+/**
+ * Centralized authentication middleware for protected Express routes.
+ *
+ * JWT Bearer authentication is the ONLY authentication method:
+ * 1. Extracts the Bearer token (missing header → 401).
+ * 2. Verifies the JWT against Better Auth's JWKS (jose: signature, expiry,
+ *    issuer, audience) — invalid/expired/tampered token → 401.
+ * 3. Loads the authenticated user from MongoDB using the verified token
+ *    identity (never from request bodies or headers).
+ * 4. Rejects unknown users (401) and blocked users (403).
+ * 5. Attaches the trusted database user to `req.authUser`.
+ * 6. Passes control to the next middleware.
+ */
+export async function requireAuth(req, _res, next) {
+    try {
+        const token = readBearerToken(req);
+        if (!token) {
+            throw new AppError(401, "Authentication required. Please sign in.");
+        }
+        const claims = await verifyJwtToken(token);
+        if (!claims) {
+            throw new AppError(401, "Your session has expired. Please sign in again.");
+        }
+        const user = await findUserById(claims.id);
+        if (!user || !user._id) {
+            throw new AppError(401, "User account not found. Please sign in again.");
+        }
+        const authUser = toAuthUser(user);
+        if (authUser.status === "blocked") {
+            throw new AppError(403, "Your account is blocked. You cannot perform this action.");
+        }
+        req.authUser = authUser;
+        next();
+    }
+    catch (error) {
+        next(error);
+    }
+}
+/**
+ * Optional authentication for routes that are public but gain extra access
+ * when signed in (eg. the donation-request list: anonymous callers only see
+ * the public pending list, signed-in users see every status).
+ *
+ * Never rejects: attaches `req.authUser` only when a valid, non-blocked
+ * user's Bearer token is present; otherwise the request stays anonymous.
+ */
+export async function optionalAuth(req, _res, next) {
+    try {
+        const token = readBearerToken(req);
+        if (token) {
+            const claims = await verifyJwtToken(token);
+            if (claims) {
+                const user = await findUserById(claims.id);
+                if (user && user._id && !isBlockedUser(user)) {
+                    req.authUser = toAuthUser(user);
+                }
+            }
+        }
+        next();
+    }
+    catch (error) {
+        next(error);
+    }
+}
+/** Requires an authenticated, non-blocked user (defense-in-depth after requireAuth). */
+export function requireActiveUser(req, _res, next) {
+    const user = req.authUser;
+    if (!user) {
+        next(new AppError(401, "Authentication required. Please sign in."));
+        return;
+    }
+    if (user.status === "blocked") {
+        next(new AppError(403, "Your account is blocked. You cannot perform this action."));
+        return;
+    }
     next();
+}
+/** Role guard based on the database user's actual role. Must run after requireAuth. */
+export function requireRole(...roles) {
+    return (req, _res, next) => {
+        const user = req.authUser;
+        if (!user) {
+            next(new AppError(401, "Authentication required. Please sign in."));
+            return;
+        }
+        if (!roles.includes(user.role)) {
+            next(new AppError(403, "You do not have permission to perform this action."));
+            return;
+        }
+        next();
+    };
 }

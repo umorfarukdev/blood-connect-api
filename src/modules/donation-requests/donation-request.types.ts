@@ -37,12 +37,21 @@ export interface DonationRequestDocument {
   updatedAt: Date;
 }
 
-/** Plain JSON shape returned by the API (ids and dates as strings). */
+/**
+ * Plain JSON shape returned by the API (ids and dates as strings).
+ *
+ * Sensitive identity fields are only present for authorized viewers
+ * (admin/volunteer, the request owner, or the assigned donor). Public
+ * responses omit them to avoid leaking private user data.
+ */
 export interface DonationRequestResponse {
   _id: string;
-  requesterId: string;
-  requesterName: string;
-  requesterEmail: string;
+  /** Omitted from public responses. */
+  requesterId?: string;
+  /** Omitted from public responses. */
+  requesterName?: string;
+  /** Omitted from public responses. */
+  requesterEmail?: string;
   recipientName: string;
   bloodGroup: BloodGroup;
   district: string;
@@ -54,6 +63,7 @@ export interface DonationRequestResponse {
   requestMessage: string;
   status: DonationRequestStatus;
   donorName?: string;
+  /** Omitted from public responses. */
   donorEmail?: string;
   createdAt: string;
   updatedAt: string;

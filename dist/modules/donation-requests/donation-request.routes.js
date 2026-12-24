@@ -1,16 +1,15 @@
 import { Router } from "express";
-import { createDonationRequestHandler, deleteDonationRequestHandler, getDonationRequestByIdHandler, getDonationRequestsHandler, getMyDonationRequestsHandler, updateDonationRequestHandler, } from "./donation-request.controller.js";
+import { createDonationRequestHandler, deleteDonationRequestHandler, getDonationRequestByIdHandler, getDonationRequestsHandler, getDonationRequestStatsHandler, getMyDonationRequestsHandler, updateDonationRequestHandler, } from "./donation-request.controller.js";
+import { requireActiveUser, requireAuth, optionalAuth, requireRole } from "../../middlewares/require-auth.js";
 const router = Router();
-// TODO(JWT): JWT is not implemented yet. When it is ready, create the auth
-// middleware (e.g. src/middlewares/require-auth.ts) and attach it before the
-// protected handlers below, e.g.:
-//   router.post("/", requireAuth, createDonationRequestHandler);
-// Until then these routes are intentionally unauthenticated.
-router.post("/", createDonationRequestHandler);
-router.get("/", getDonationRequestsHandler);
-// "my-requests" must be declared before "/:id" so it is not parsed as an id.
-router.get("/my-requests", getMyDonationRequestsHandler);
-router.get("/:id", getDonationRequestByIdHandler);
-router.patch("/:id", updateDonationRequestHandler);
-router.delete("/:id", deleteDonationRequestHandler);
+router.post("/", requireAuth, requireActiveUser, createDonationRequestHandler);
+// Public route: anonymous callers see only the pending list (enforced in the
+// controller); a valid Bearer JWT (optionalAuth) unlocks every status.
+router.get("/", optionalAuth, getDonationRequestsHandler);
+// "stats" and "my-requests" must be declared before "/:id" so they are not parsed as an id.
+router.get("/stats", requireAuth, requireRole("admin", "volunteer"), getDonationRequestStatsHandler);
+router.get("/my-requests", requireAuth, getMyDonationRequestsHandler);
+router.get("/:id", requireAuth, getDonationRequestByIdHandler);
+router.patch("/:id", requireAuth, requireActiveUser, updateDonationRequestHandler);
+router.delete("/:id", requireAuth, requireActiveUser, deleteDonationRequestHandler);
 export default router;

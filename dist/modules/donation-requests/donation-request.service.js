@@ -1,3 +1,4 @@
+import { ObjectId } from "mongodb";
 import { db } from "../../config/db.js";
 import { AppError } from "../../lib/app-error.js";
 import { escapeRegExp } from "../../lib/escape-regexp.js";
@@ -5,7 +6,25 @@ import { escapeRegExp } from "../../lib/escape-regexp.js";
 function collection() {
     return db.collection("donationRequests");
 }
-function toResponse(doc) {
+function isPrivilegedViewer(viewer) {
+    return viewer?.role === "admin" || viewer?.role === "volunteer";
+}
+function canViewPrivateFields(doc, viewer) {
+    if (!viewer)
+        return false;
+    if (isPrivilegedViewer(viewer))
+        return true;
+    const viewerId = viewer.id;
+    if (doc.requesterId.toString() === viewerId)
+        return true;
+    if (typeof doc.donorEmail === "string" &&
+        doc.donorEmail.trim().toLowerCase() === viewer.email.trim().toLowerCase()) {
+        return true;
+    }
+    return false;
+}
+/** Full response for authorized viewers (owner / assigned donor / admin / volunteer). */
+function toPrivateResponse(doc) {
     return {
         _id: doc._id?.toString() ?? "",
         requesterId: doc.requesterId.toString(),
@@ -27,7 +46,32 @@ function toResponse(doc) {
         updatedAt: doc.updatedAt.toISOString(),
     };
 }
-async function findWithPagination(filter, page, limit) {
+/**
+ * Public-safe response: no requester/donor email and no private user IDs.
+ * Used for unauthenticated listing so public callers cannot harvest PII.
+ */
+function toPublicResponse(doc) {
+    return {
+        _id: doc._id?.toString() ?? "",
+        recipientName: doc.recipientName,
+        bloodGroup: doc.bloodGroup,
+        district: doc.district,
+        upazila: doc.upazila,
+        hospitalName: doc.hospitalName,
+        fullAddress: doc.fullAddress,
+        donationDate: doc.donationDate,
+        donationTime: doc.donationTime,
+        requestMessage: doc.requestMessage,
+        status: doc.status,
+        ...(doc.donorName ? { donorName: doc.donorName } : {}),
+        createdAt: doc.createdAt.toISOString(),
+        updatedAt: doc.updatedAt.toISOString(),
+    };
+}
+function toResponse(doc, viewer) {
+    return canViewPrivateFields(doc, viewer) ? toPrivateResponse(doc) : toPublicResponse(doc);
+}
+async function findWithPagination(filter, page, limit, viewer) {
     const total = await collection().countDocuments(filter);
     const docs = await collection()
         .find(filter)
@@ -36,17 +80,18 @@ async function findWithPagination(filter, page, limit) {
         .limit(limit)
         .toArray();
     return {
-        items: docs.map(toResponse),
+        items: docs.map((doc) => toResponse(doc, viewer)),
         page,
         limit,
         total,
         totalPages: Math.ceil(total / limit),
     };
 }
-export async function createDonationRequest(input, role) {
-    // Role-based access control (role comes from the validated query, pre-JWT):
+export async function createDonationRequest(input, authUser) {
+    // Role-based access control (role comes from the verified JWT identity in
+    // req.authUser, loaded from MongoDB — never from client input):
     // volunteers manage status only and can never create donation requests.
-    if (role === "volunteer") {
+    if (authUser.role === "volunteer") {
         throw new AppError(403, "Volunteers cannot create donation requests.");
     }
     const now = new Date();
@@ -58,9 +103,9 @@ export async function createDonationRequest(input, role) {
         updatedAt: now,
     };
     const result = await collection().insertOne(doc);
-    return toResponse({ ...doc, _id: result.insertedId });
+    return toPrivateResponse({ ...doc, _id: result.insertedId });
 }
-export async function getDonationRequests(query) {
+export async function getDonationRequests(query, viewer) {
     const filter = {};
     if (query.status !== undefined)
         filter.status = query.status;
@@ -81,99 +126,146 @@ export async function getDonationRequests(query) {
             $options: "i",
         };
     }
-    return findWithPagination(filter, query.page, query.limit);
+    return findWithPagination(filter, query.page, query.limit, viewer);
 }
-export async function getDonationRequestById(id) {
+export async function getDonationRequestById(id, viewer) {
     const doc = await collection().findOne({ _id: id });
     if (!doc) {
         throw new AppError(404, "Donation request not found.");
     }
-    return toResponse(doc);
+    // Donors can only access their own request or one they are assigned to.
+    // Admins/volunteers can access all (volunteers need request details to manage
+    // status; sensitive identity fields are still limited by the serializer).
+    if (!canViewPrivateFields(doc, viewer)) {
+        throw new AppError(403, "You do not have permission to view this donation request.");
+    }
+    return toPrivateResponse(doc);
 }
 export async function getMyDonationRequests(query) {
-    // Pre-JWT: filter by the requested requesterId/email only.
-    // After JWT is added, this filter must come from the verified token user.
-    const filter = query.requesterId !== undefined
-        ? { requesterId: query.requesterId }
-        : { requesterEmail: query.requesterEmail ?? "" };
-    return findWithPagination(filter, query.page, query.limit);
+    // Identity comes from the verified Better Auth JWT (req.authUser).
+    if (!query.requesterId || !ObjectId.isValid(query.requesterId)) {
+        throw new AppError(401, "Authenticated user id is invalid.");
+    }
+    const filter = {
+        requesterId: new ObjectId(query.requesterId),
+    };
+    const ownerViewer = query.requesterId
+        ? {
+            id: query.requesterId,
+            role: "donor",
+            status: "active",
+            name: "",
+            email: (query.requesterEmail ?? "").toLowerCase(),
+        }
+        : undefined;
+    return findWithPagination(filter, query.page, query.limit, ownerViewer);
 }
-export async function updateDonationRequest(id, patch, ownerRequesterId, role) {
-    // TODO(JWT): once JWT exists, derive owner and role from the verified token.
-    // For now, when requesterId is provided (donor/dashboard actions), enforce ownership.
+// Note: role/status/identity come from req.authUser (database state via
+// requireAuth), never from the request body.
+export async function updateDonationRequest(id, patch, authUser) {
     const existing = await collection().findOne({ _id: id });
     if (!existing) {
         throw new AppError(404, "Donation request not found.");
     }
-    // Role-based access control (role comes from the validated query, pre-JWT):
-    // - Admins can do anything.
-    // - Volunteers can only change the status (plus the donor info saved when
-    //   confirming a pending request) — never recipient/request fields.
-    // - Donors may only modify their own requests; without a requesterId the
-    //   only allowed action is confirming a pending donation.
-    const isAdmin = role === "admin";
-    const isVolunteer = role === "volunteer";
-    const isConfirming = patch.status === "inprogress" && existing.status === "pending";
-    const confirmOnlyPatch = Object.keys(patch).every((key) => key === "status" || key === "donorName" || key === "donorEmail");
-    if (isVolunteer && !isAdmin) {
-        const volunteerKeys = isConfirming
-            ? ["status", "donorName", "donorEmail"]
-            : ["status"];
-        const disallowed = Object.keys(patch).filter((key) => !volunteerKeys.includes(key));
-        if (disallowed.length > 0) {
+    const isAdmin = authUser.role === "admin";
+    const isVolunteer = authUser.role === "volunteer";
+    const isOwner = existing.requesterId.toString() === authUser.id;
+    const patchKeys = Object.keys(patch);
+    const statusChanging = patch.status !== undefined && patch.status !== existing.status;
+    // pending → inprogress: a donor confirms their willingness to donate.
+    const isConfirming = statusChanging && existing.status === "pending" && patch.status === "inprogress";
+    // inprogress → done/canceled: only the assigned donor, a volunteer
+    // (status manager) or an admin may perform it.
+    const isCompleting = statusChanging &&
+        existing.status === "inprogress" &&
+        (patch.status === "done" || patch.status === "canceled");
+    const isAssignedDonor = typeof existing.donorEmail === "string" &&
+        existing.donorEmail.trim().toLowerCase() === authUser.email.trim().toLowerCase();
+    const touchesDonorIdentity = patchKeys.includes("donorName") || patchKeys.includes("donorEmail");
+    // --- 1. Field-level permissions (mass-assignment guard) ---
+    if (isVolunteer) {
+        // Volunteers manage the workflow status only — never recipient, donor
+        // identity, requester identity or any other protected information.
+        if (patchKeys.some((key) => key !== "status")) {
             throw new AppError(403, "Volunteers can only update the donation status.");
         }
     }
     else if (!isAdmin) {
-        if (!ownerRequesterId) {
-            if (!isConfirming || !confirmOnlyPatch) {
-                throw new AppError(403, "requesterId is required for this action.");
+        // Donors: edit their own request, confirm a pending request, or finish/
+        // cancel the donation they are personally assigned to. Nothing else.
+        if (touchesDonorIdentity && !isConfirming) {
+            throw new AppError(403, "Donor information can only be set when confirming a donation.");
+        }
+        if (!isOwner) {
+            const mayAct = isConfirming || (isCompleting && isAssignedDonor);
+            if (!mayAct) {
+                throw new AppError(403, "You can only modify your own donation request.");
+            }
+            const allowedKeys = isConfirming ? ["status", "donorName", "donorEmail"] : ["status"];
+            const disallowed = patchKeys.filter((key) => !allowedKeys.includes(key));
+            if (disallowed.length > 0) {
+                throw new AppError(403, isConfirming
+                    ? "You can only confirm this donation request."
+                    : "You can only update the donation status.");
             }
         }
-        else if (existing.requesterId.toString() !== ownerRequesterId.toString()) {
-            throw new AppError(403, "You can only modify your own donation request.");
-        }
     }
+    // Admins may edit any whitelisted field. parseUpdateDonationRequest has
+    // already stripped requester identity, role, _id and timestamp fields.
     // Completed/canceled requests are final (admins may still act on them).
     if (!isAdmin && (existing.status === "done" || existing.status === "canceled")) {
         throw new AppError(400, "Completed or canceled requests cannot be changed.");
     }
-    // Validate status transitions when status is being changed.
-    if (patch.status && patch.status !== existing.status) {
+    // --- 2. Authorization for completing/canceling an in-progress donation ---
+    if (isCompleting && !isAdmin && !isVolunteer && !isAssignedDonor) {
+        throw new AppError(403, "Only the assigned donor can update this donation status.");
+    }
+    // --- 3. Valid workflow transitions (enforced for every role, incl. admin) ---
+    if (patch.status !== undefined && patch.status !== existing.status) {
         const from = existing.status;
         const to = patch.status;
-        const allowed = (from === "pending" && (to === "inprogress" || to === "canceled")) ||
+        const allowed = (from === "pending" && to === "inprogress") ||
             (from === "inprogress" && (to === "done" || to === "canceled"));
         if (!allowed) {
             throw new AppError(400, `Cannot change status from ${from} to ${to}.`);
         }
     }
-    const updated = await collection().findOneAndUpdate({ _id: id }, { $set: { ...patch, updatedAt: new Date() } }, { returnDocument: "after" });
-    if (!updated) {
-        throw new AppError(404, "Donation request not found.");
+    const nextPatch = { ...patch };
+    // Assigned-donor identity is always taken from the verified auth user when
+    // confirming — client-sent donorName/donorEmail are ignored, so a donor can
+    // never claim someone else's identity. Volunteers confirm status only and
+    // are never recorded as the donor.
+    if (isConfirming && !isVolunteer) {
+        nextPatch.donorName = authUser.name;
+        nextPatch.donorEmail = authUser.email;
     }
-    return toResponse(updated);
+    // --- 4. Atomic update. When the status changes, the previously read status
+    // is part of the filter, so two donors racing on the same pending request
+    // (or any concurrent transition) can never both succeed. ---
+    const filter = { _id: id };
+    if (statusChanging) {
+        filter.status = existing.status;
+    }
+    const updated = await collection().findOneAndUpdate(filter, { $set: { ...nextPatch, updatedAt: new Date() } }, { returnDocument: "after" });
+    if (!updated) {
+        const stillExists = await collection().findOne({ _id: id }, { projection: { _id: 1 } });
+        if (!stillExists) {
+            throw new AppError(404, "Donation request not found.");
+        }
+        throw new AppError(409, "This donation request was just updated by someone else. Please refresh and try again.");
+    }
+    return toPrivateResponse(updated);
 }
-export async function deleteDonationRequest(id, ownerRequesterId, role) {
-    // TODO(JWT): derive owner and role from verified token.
+export async function deleteDonationRequest(id, authUser) {
     const existing = await collection().findOne({ _id: id });
     if (!existing) {
         throw new AppError(404, "Donation request not found.");
     }
-    // Role-based access control (role comes from the validated query, pre-JWT):
-    // - Only admins can delete any request.
-    // - Volunteers can never delete requests (enforced here, not just in the UI).
-    // - Donors can only delete their own requests (requesterId required).
-    const isAdmin = role === "admin";
-    const isVolunteer = role === "volunteer";
-    if (isVolunteer && !isAdmin) {
+    if (authUser.role === "volunteer") {
         throw new AppError(403, "Volunteers cannot delete donation requests.");
     }
-    if (!isAdmin) {
-        if (!ownerRequesterId) {
-            throw new AppError(403, "requesterId is required to delete a donation request.");
-        }
-        if (existing.requesterId.toString() !== ownerRequesterId.toString()) {
+    if (authUser.role !== "admin") {
+        if (existing.requesterId.toString() !== authUser.id) {
             throw new AppError(403, "You can only delete your own donation request.");
         }
     }
@@ -181,5 +273,109 @@ export async function deleteDonationRequest(id, ownerRequesterId, role) {
     if (!deleted) {
         throw new AppError(404, "Donation request not found.");
     }
-    return toResponse(deleted);
+    return toPrivateResponse(deleted);
+}
+function periodStart(period) {
+    const now = new Date();
+    const start = new Date(now);
+    if (period === "daily") {
+        start.setUTCDate(now.getUTCDate() - 6);
+        start.setUTCHours(0, 0, 0, 0);
+    }
+    else if (period === "weekly") {
+        start.setUTCDate(now.getUTCDate() - 7 * 7);
+        start.setUTCHours(0, 0, 0, 0);
+    }
+    else {
+        start.setUTCMonth(now.getUTCMonth() - 5, 1);
+        start.setUTCHours(0, 0, 0, 0);
+    }
+    return start;
+}
+function bucketKey(date, period) {
+    const y = date.getUTCFullYear();
+    const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(date.getUTCDate()).padStart(2, "0");
+    if (period === "monthly")
+        return `${y}-${m}`;
+    return `${y}-${m}-${d}`;
+}
+function bucketLabel(key, period) {
+    if (period === "monthly") {
+        const [y, m] = key.split("-").map(Number);
+        return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
+    }
+    const [y, m, d] = key.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.toLocaleString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+function buildBuckets(period) {
+    const keys = [];
+    const now = new Date();
+    if (period === "daily") {
+        for (let i = 6; i >= 0; i--) {
+            const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+            d.setUTCDate(d.getUTCDate() - i);
+            keys.push(bucketKey(d, period));
+        }
+    }
+    else if (period === "weekly") {
+        for (let i = 7; i >= 0; i--) {
+            const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+            const day = d.getUTCDay();
+            const diffToMonday = (day + 6) % 7;
+            d.setUTCDate(d.getUTCDate() - diffToMonday - i * 7);
+            keys.push(bucketKey(d, period));
+        }
+    }
+    else {
+        for (let i = 5; i >= 0; i--) {
+            const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+            keys.push(bucketKey(d, period));
+        }
+    }
+    return keys;
+}
+export async function getDonationRequestStats(period) {
+    const start = periodStart(period);
+    const docs = await collection()
+        .find({ createdAt: { $gte: start } }, { projection: { status: 1, createdAt: 1 } })
+        .toArray();
+    const allDocs = await collection().find({}, { projection: { status: 1 } }).toArray();
+    const byStatus = { pending: 0, inprogress: 0, done: 0, canceled: 0 };
+    for (const doc of allDocs) {
+        const s = doc.status;
+        if (s === "pending" || s === "inprogress" || s === "done" || s === "canceled")
+            byStatus[s] += 1;
+    }
+    const buckets = buildBuckets(period);
+    const map = new Map();
+    for (const k of buckets)
+        map.set(k, { total: 0, pending: 0, inprogress: 0, done: 0, canceled: 0 });
+    for (const doc of docs) {
+        const createdAt = doc.createdAt instanceof Date ? doc.createdAt : new Date(String(doc.createdAt));
+        let key;
+        if (period === "weekly") {
+            const d = new Date(Date.UTC(createdAt.getUTCFullYear(), createdAt.getUTCMonth(), createdAt.getUTCDate()));
+            const day = d.getUTCDay();
+            const diffToMonday = (day + 6) % 7;
+            d.setUTCDate(d.getUTCDate() - diffToMonday);
+            key = bucketKey(d, period);
+        }
+        else {
+            key = bucketKey(createdAt, period);
+        }
+        const entry = map.get(key);
+        if (!entry)
+            continue;
+        entry.total += 1;
+        const s = doc.status;
+        if (s === "pending" || s === "inprogress" || s === "done" || s === "canceled")
+            entry[s] += 1;
+    }
+    const series = buckets.map((key) => ({
+        label: bucketLabel(key, period),
+        ...(map.get(key) ?? { total: 0, pending: 0, inprogress: 0, done: 0, canceled: 0 }),
+    }));
+    return { period, total: allDocs.length, byStatus, series };
 }

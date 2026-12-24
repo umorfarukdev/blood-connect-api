@@ -1,13 +1,21 @@
 declare module "sslcommerz-lts" {
-  interface SSLCommerzInitResponse {
-    GatewayPageURL?: string;
-    [key: string]: unknown;
+  interface SSLCommerzConfig {
+    store_id: string;
+    store_passwd: string;
+    is_live: boolean;
   }
 
   class SSLCommerzPayment {
-    constructor(storeId: string | undefined, storePassword: string | undefined, isLive: boolean);
-    init(data: Record<string, unknown>): Promise<SSLCommerzInitResponse>;
+    constructor(
+      storeId: string,
+      storePassword: string,
+      live: boolean
+    );
+
+    init(data: Record<string, any>): Promise<any>;
+    validate(data: Record<string, any>): Promise<any>;
+    transactionQueryByTransactionId(data: Record<string, any>): Promise<any>;
   }
 
-  export = SSLCommerzPayment;
+  export default SSLCommerzPayment;
 }

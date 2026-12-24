@@ -1,22 +1,25 @@
-import { ObjectId } from "mongodb";
 import { AppError } from "../../lib/app-error.ts";
 import { PAYMENT_PROVIDERS, type PaymentProvider } from "./payment.types.ts";
-
-const OBJECT_ID_PATTERN = /^[a-fA-F0-9]{24}$/;
 
 // Mirrors the funding form limits (web/src/app/lib/funding.ts) so the API
 // rejects the same out-of-range amounts the UI already blocks.
 const MIN_AMOUNT = 10;
 const MAX_AMOUNT = 1_000_000;
 
-const MAX_USER_NAME_LENGTH = 100;
+// Server-defined currency for all payments (clients cannot choose one).
+const PAYMENT_CURRENCY = "BDT";
+
+// Server-generated transaction ids look like "txn_<uuid>".
+const TRAN_ID_PATTERN = /^txn_[a-zA-Z0-9_-]+$/;
 
 type FieldErrors = Record<string, string>;
 
-/** Whitelisted, validated fields for creating a payment record. */
+/**
+ * Whitelisted, validated client fields for creating a payment record.
+ * Identity (userId/userName/userEmail) is deliberately absent: it comes
+ * from the verified auth context in the controller, never from the body.
+ */
 export interface CreatePaymentInput {
-  userId: ObjectId;
-  userName: string;
   amount: number;
   provider: PaymentProvider;
 }
@@ -29,12 +32,10 @@ function throwIfErrors(errors: FieldErrors): void {
 
 /**
  * Validates a POST body for saving a payment. Returns only whitelisted
- * fields - `status`, `currency`, `_id` and timestamps sent by the client
- * are ignored (the service always creates the record as "unpaid" / "BDT").
- *
- * TODO(JWT): identity (userId/userName) currently comes from the request
- * body because JWT is not implemented yet; after JWT lands it must be read
- * from the verified token instead and the body values ignored.
+ * fields - `userId`, `userName`, `status`, `tranId`, `currency`, `_id`
+ * and timestamps sent by the client are all ignored (the service always
+ * creates the record with server-side identity, "pending" status and
+ * "BDT" currency).
  */
 export function parseCreatePayment(body: unknown): CreatePaymentInput {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
@@ -42,23 +43,6 @@ export function parseCreatePayment(body: unknown): CreatePaymentInput {
   }
   const data = body as Record<string, unknown>;
   const errors: FieldErrors = {};
-
-  let userId: ObjectId | undefined;
-  if (typeof data.userId === "string" && OBJECT_ID_PATTERN.test(data.userId)) {
-    userId = new ObjectId(data.userId);
-  } else {
-    errors.userId = "userId must be a valid MongoDB ObjectId.";
-  }
-
-  let userName = "";
-  if (typeof data.userName === "string" && data.userName.trim() !== "") {
-    userName = data.userName.trim();
-    if (userName.length > MAX_USER_NAME_LENGTH) {
-      errors.userName = `userName must be at most ${MAX_USER_NAME_LENGTH} characters.`;
-    }
-  } else {
-    errors.userName = "userName is required and must be a non-empty string.";
-  }
 
   let amount = 0;
   if (typeof data.amount !== "number" || !Number.isFinite(data.amount)) {
@@ -70,21 +54,19 @@ export function parseCreatePayment(body: unknown): CreatePaymentInput {
     amount = Math.round(data.amount * 100) / 100;
   }
 
-  let provider: PaymentProvider | undefined;
-  if (typeof data.provider !== "string" || !(PAYMENT_PROVIDERS as readonly string[]).includes(data.provider)) {
-    errors.provider = `provider must be one of: ${PAYMENT_PROVIDERS.join(", ")}.`;
-  } else {
-    provider = data.provider as PaymentProvider;
+  // Optional; defaults to the only gateway this backend implements.
+  let provider: PaymentProvider = "sslcommerz";
+  if (data.provider !== undefined) {
+    if (typeof data.provider === "string" && (PAYMENT_PROVIDERS as readonly string[]).includes(data.provider)) {
+      provider = data.provider as PaymentProvider;
+    } else {
+      errors.provider = `provider must be one of: ${PAYMENT_PROVIDERS.join(", ")}.`;
+    }
   }
 
   throwIfErrors(errors);
 
-  return {
-    userId: userId as ObjectId,
-    userName,
-    amount,
-    provider: provider as PaymentProvider,
-  };
+  return { amount, provider };
 }
 
 /** Validated input for starting a SSLCommerz payment session. */
@@ -100,6 +82,8 @@ export interface InitPaymentInput {
 /**
  * Normalizes and validates the payment-init payload.
  * Keeps defaults tolerant (matches existing behavior) but enforces amount.
+ * `userId`, `name` and `email` are overwritten by the controller with the
+ * verified auth identity before this runs, and `currency` is server-defined.
  */
 export function parseInitPayment(body: unknown): InitPaymentInput {
   const data = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
@@ -112,8 +96,6 @@ export function parseInitPayment(body: unknown): InitPaymentInput {
   const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : "Customer Name";
   const email =
     typeof data.email === "string" && data.email.trim() ? data.email.trim() : "customer@example.com";
-  const currency =
-    typeof data.currency === "string" && data.currency.trim() ? data.currency.trim() : "BDT";
   const organizationName =
     typeof data.organizationName === "string" && data.organizationName.trim()
       ? data.organizationName.trim()
@@ -125,7 +107,7 @@ export function parseInitPayment(body: unknown): InitPaymentInput {
     name,
     email,
     amount: Math.round(amount * 100) / 100,
-    currency,
+    currency: PAYMENT_CURRENCY,
     organizationName,
   };
 }
@@ -136,6 +118,16 @@ export interface PaymentSuccessPayload {
   valId: string;
 }
 
+/**
+ * Reads and validates only `tran_id` from a fail/cancel/IPN callback body.
+ * Returns "" when missing or malformed (callers treat that as a no-op).
+ */
+export function parseCallbackTranId(body: unknown): string {
+  const data = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const tranId = typeof data.tran_id === "string" ? data.tran_id.trim() : "";
+  return TRAN_ID_PATTERN.test(tranId) ? tranId : "";
+}
+
 /** Validates the SSLCommerz success callback payload (tran_id and val_id). */
 export function parsePaymentSuccessPayload(body: unknown): PaymentSuccessPayload {
   const data = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
@@ -143,7 +135,7 @@ export function parsePaymentSuccessPayload(body: unknown): PaymentSuccessPayload
   const tranId = typeof data.tran_id === "string" ? data.tran_id.trim() : "";
   const valId = typeof data.val_id === "string" ? data.val_id.trim() : "";
 
-  if (!tranId || !/^txn_[a-zA-Z0-9-]+$/.test(tranId)) {
+  if (!TRAN_ID_PATTERN.test(tranId)) {
     throw new AppError(400, "Invalid payment callback: tran_id is missing or invalid.");
   }
   if (!valId) {

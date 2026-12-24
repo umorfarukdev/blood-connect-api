@@ -4,7 +4,7 @@ import { db } from "../config/db.ts";
 import { AppError } from "../lib/app-error.ts";
 import { verifyJwtToken } from "./verifyAuth.ts";
 
-/** Authenticated user attached by requireAuth (from a verified JWT or Better Auth session). */
+/** Authenticated user attached by requireAuth (from a verified Better Auth JWT). */
 export interface AuthUser {
   id: string;
   role: "admin" | "volunteer" | "donor";
@@ -21,12 +21,6 @@ declare global {
   }
 }
 
-type SessionDoc = {
-  token?: string;
-  userId?: string | ObjectId;
-  expiresAt?: Date | string;
-};
-
 type UserDoc = {
   _id?: ObjectId | string;
   name?: string;
@@ -36,49 +30,6 @@ type UserDoc = {
   banned?: boolean;
   banExpires?: Date | string | null;
 };
-
-const SESSION_COOKIE_NAMES = [
-  "__Secure-better-auth.session_token",
-  "better-auth.session_token",
-];
-
-function parseCookies(header: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(";")) {
-    const idx = part.indexOf("=");
-    if (idx <= 0) continue;
-    const key = part.slice(0, idx).trim();
-    const value = part.slice(idx + 1).trim();
-    if (!key) continue;
-    try {
-      out[key] = decodeURIComponent(value);
-    } catch {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
-function readSessionToken(req: Request): string | undefined {
-  const cookies = parseCookies(req.headers.cookie);
-  for (const name of SESSION_COOKIE_NAMES) {
-    const value = cookies[name];
-    if (value) {
-      // Better Auth may append a signature after '.' in cookie value.
-      return value;
-    }
-  }
-
-  // Bearer JWTs are handled by requireAuth's JWT path (see verifyAuth.ts);
-  // only the session-token header falls through to the DB lookup here.
-  const headerToken = req.headers["x-session-token"];
-  if (typeof headerToken === "string" && headerToken.trim()) {
-    return headerToken.trim();
-  }
-
-  return undefined;
-}
 
 function toDate(value: Date | string | undefined): Date | null {
   if (!value) return null;
@@ -104,17 +55,16 @@ function isBlockedUser(user: UserDoc): boolean {
   return false;
 }
 
-async function findUserBySessionUserId(userId: string | ObjectId): Promise<UserDoc | null> {
+async function findUserById(userId: string): Promise<UserDoc | null> {
   const userCollection = db.collection<UserDoc>("user");
-  const idString = typeof userId === "string" ? userId : userId.toString();
 
-  if (ObjectId.isValid(idString)) {
-    const byObjectId = await userCollection.findOne({ _id: new ObjectId(idString) } as never);
+  if (ObjectId.isValid(userId)) {
+    const byObjectId = await userCollection.findOne({ _id: new ObjectId(userId) } as never);
     if (byObjectId) return byObjectId;
   }
 
   // Fallback for adapters storing string ids.
-  const byString = await userCollection.findOne({ _id: idString } as never);
+  const byString = await userCollection.findOne({ _id: userId } as never);
   return byString;
 }
 
@@ -133,75 +83,84 @@ function toAuthUser(user: UserDoc): AuthUser {
   };
 }
 
+/** Reads the Bearer token from the Authorization header (or null). */
+function readBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+    return null;
+  }
+  return authHeader.slice("Bearer ".length).trim() || null;
+}
+
 /**
- * Verifies the signed-in user for protected routes.
+ * Centralized authentication middleware for protected Express routes.
  *
- * 1. Preferred: a Bearer JWT issued by Better Auth's `jwt()` plugin, verified
- *    server-side against the app's JWKS (see verifyAuth.ts).
- * 2. Fallback: the existing Better Auth session cookie stored in MongoDB.
- *
- * In both cases the user record is loaded from MongoDB so role/status checks
- * (requireActiveUser / requireRole) reflect the current database state.
+ * JWT Bearer authentication is the ONLY authentication method:
+ * 1. Extracts the Bearer token (missing header → 401).
+ * 2. Verifies the JWT against Better Auth's JWKS (jose: signature, expiry,
+ *    issuer, audience) — invalid/expired/tampered token → 401.
+ * 3. Loads the authenticated user from MongoDB using the verified token
+ *    identity (never from request bodies or headers).
+ * 4. Rejects unknown users (401) and blocked users (403).
+ * 5. Attaches the trusted database user to `req.authUser`.
+ * 6. Passes control to the next middleware.
  */
 export async function requireAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
   try {
-    const authHeader = req.headers.authorization;
-
-    // --- Path 1: Bearer JWT (sent by the web app on every API call) ---
-    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-      const token = authHeader.slice("Bearer ".length).trim();
-      const claims = token ? await verifyJwtToken(token) : null;
-      if (!claims) {
-        throw new AppError(401, "Your session has expired. Please sign in again.");
-      }
-
-      const user = await findUserBySessionUserId(claims.id);
-      if (!user || !user._id) {
-        throw new AppError(401, "User account not found. Please sign in again.");
-      }
-
-      req.authUser = toAuthUser(user);
-      next();
-      return;
-    }
-
-    // --- Path 2: Better Auth session cookie (fallback) ---
-    const rawToken = readSessionToken(req);
-    if (!rawToken) {
+    const token = readBearerToken(req);
+    if (!token) {
       throw new AppError(401, "Authentication required. Please sign in.");
     }
 
-    // Better Auth cookie value can be "<token>.<signature>"; the DB stores the token.
-    const token = rawToken.includes(".") ? rawToken.split(".")[0] : rawToken;
-
-    const session = await db.collection<SessionDoc>("session").findOne({ token });
-    if (!session) {
-      throw new AppError(401, "Your session is invalid. Please sign in again.");
-    }
-
-    const expiresAt = toDate(session.expiresAt);
-    if (!expiresAt || expiresAt.getTime() <= Date.now()) {
+    const claims = await verifyJwtToken(token);
+    if (!claims) {
       throw new AppError(401, "Your session has expired. Please sign in again.");
     }
 
-    if (!session.userId) {
-      throw new AppError(401, "Your session is invalid. Please sign in again.");
-    }
-
-    const user = await findUserBySessionUserId(session.userId);
+    const user = await findUserById(claims.id);
     if (!user || !user._id) {
       throw new AppError(401, "User account not found. Please sign in again.");
     }
 
-    req.authUser = toAuthUser(user);
+    const authUser = toAuthUser(user);
+    if (authUser.status === "blocked") {
+      throw new AppError(403, "Your account is blocked. You cannot perform this action.");
+    }
 
+    req.authUser = authUser;
     next();
   } catch (error) {
     next(error);
   }
 }
 
-/** Requires an authenticated, non-blocked user. */
+/**
+ * Optional authentication for routes that are public but gain extra access
+ * when signed in (eg. the donation-request list: anonymous callers only see
+ * the public pending list, signed-in users see every status).
+ *
+ * Never rejects: attaches `req.authUser` only when a valid, non-blocked
+ * user's Bearer token is present; otherwise the request stays anonymous.
+ */
+export async function optionalAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  try {
+    const token = readBearerToken(req);
+    if (token) {
+      const claims = await verifyJwtToken(token);
+      if (claims) {
+        const user = await findUserById(claims.id);
+        if (user && user._id && !isBlockedUser(user)) {
+          req.authUser = toAuthUser(user);
+        }
+      }
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** Requires an authenticated, non-blocked user (defense-in-depth after requireAuth). */
 export function requireActiveUser(req: Request, _res: Response, next: NextFunction): void {
   const user = req.authUser;
   if (!user) {
@@ -215,7 +174,7 @@ export function requireActiveUser(req: Request, _res: Response, next: NextFuncti
   next();
 }
 
-/** Role guard. Must run after requireAuth. */
+/** Role guard based on the database user's actual role. Must run after requireAuth. */
 export function requireRole(...roles: AuthUser["role"][]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     const user = req.authUser;

@@ -1,4 +1,3 @@
-import type { Request, Response, NextFunction } from "express";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
 /**
@@ -7,6 +6,10 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
  * The web app runs Better Auth with the official `jwt()` plugin, which signs
  * tokens with a key pair served at `${BETTER_AUTH_URL}/api/auth/jwks`. This
  * module verifies Bearer JWTs against that JWKS — no shared secret needed.
+ *
+ * This module only verifies tokens. Route protection lives in the single
+ * centralized authentication middleware (`require-auth.ts`); there is no
+ * second authentication implementation.
  */
 
 /** Better Auth base URL from env (the app that issues the tokens). */
@@ -50,8 +53,10 @@ export interface JwtUser {
 
 /**
  * Verifies a Better Auth JWT and returns its claims.
- * Returns null for missing/invalid/expired tokens or a misconfigured env —
- * callers must treat null as "not authenticated".
+ * Rejects malformed, expired, invalid, incorrectly signed tokens and tokens
+ * whose issuer/audience do not match the configured Better Auth deployment.
+ * Returns null for any failure or a misconfigured env — callers must treat
+ * null as "not authenticated".
  */
 export async function verifyJwtToken(token: string): Promise<JwtUser | null> {
   if (!token) return null;
@@ -77,47 +82,3 @@ export async function verifyJwtToken(token: string): Promise<JwtUser | null> {
     return null;
   }
 }
-
-export interface AuthenticatedRequest extends Request {
-  user?: {
-    id: string;
-    email: string;
-    role: string;
-  };
-}
-
-/** Standalone Bearer-JWT guard (authentication only, no role check). */
-export const verifyAuth = async (
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-) => {
-  try {
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader?.startsWith("Bearer ")) {
-      return res.status(401).json({
-        success: false,
-        message: "Authentication token is required",
-      });
-    }
-
-    const token = authHeader.slice("Bearer ".length).trim();
-    const claims = await verifyJwtToken(token);
-
-    if (!claims) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid or expired authentication token",
-      });
-    }
-
-    req.user = claims;
-    next();
-  } catch {
-    return res.status(401).json({
-      success: false,
-      message: "Invalid or expired authentication token",
-    });
-  }
-};

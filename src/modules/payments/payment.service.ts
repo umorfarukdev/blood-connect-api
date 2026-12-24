@@ -2,14 +2,24 @@ import SSLCommerzPayment from "sslcommerz-lts";
 import { randomUUID } from "crypto";
 import { db } from "../../config/db.ts";
 import { AppError } from "../../lib/app-error.ts";
-import type { CreatePaymentInput, InitPaymentInput, PaymentSuccessPayload } from "./payment.validation.ts";
-import type { PaymentDocument, PaymentResponse } from "./payment.types.ts";
+import type { InitPaymentInput } from "./payment.validation.ts";
+import type {
+  FundingRecordResponse,
+  NewPaymentInput,
+  PaymentDocument,
+  PaymentResponse,
+} from "./payment.types.ts";
 
 /*
  * Payments service.
  *
  * Owns DB operations and SSLCommerz integration. Routes/controllers stay thin.
  * Secrets stay in env only; logs avoid credentials.
+ *
+ * Trust model: the client is never trusted for identity, status, tranId,
+ * currency or verification. Payments only become "paid" after the official
+ * SSLCommerz validation API confirms the transaction AND the validated
+ * gateway data matches the local record (tran_id + amount + currency).
  */
 
 const NOT_IMPLEMENTED = "Payment processing is not implemented yet.";
@@ -17,6 +27,33 @@ const NOT_IMPLEMENTED = "Payment processing is not implemented yet.";
 // Reuses the existing MongoDB connection from config/db.ts (no new client).
 function collection() {
   return db.collection<PaymentDocument>("payments");
+}
+
+let indexesReady: Promise<void> | null = null;
+
+/**
+ * Ensures the unique index on `tranId` so a transaction id can never be
+ * stored twice (concurrent/duplicate callbacks rely on this). Retried on
+ * the next call if creation fails, and never blocks payment creation.
+ */
+function ensurePaymentIndexes(): Promise<void> {
+  if (!indexesReady) {
+    indexesReady = collection()
+      .createIndexes([
+        {
+          key: { tranId: 1 },
+          unique: true,
+          name: "payments_tranId_unique",
+          partialFilterExpression: { tranId: { $exists: true } },
+        },
+      ])
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        indexesReady = null; // retry on next call
+        console.error("[payment] failed to ensure payment indexes:", error);
+      });
+  }
+  return indexesReady;
 }
 
 function toResponse(doc: PaymentDocument): PaymentResponse {
@@ -47,15 +84,22 @@ function getSSLCommerzInstance() {
 }
 
 /**
- * Saves a payment record. The status is always "unpaid" here - only the
- * verified gateway callback may later change it (never a client request).
+ * Saves a payment record. Identity comes from the authenticated DB user
+ * (passed in by the controller); status is always "pending" and currency
+ * always "BDT" here - only the verified gateway callback may later change
+ * them (never a client request).
  */
-export async function createPayment(input: CreatePaymentInput): Promise<PaymentResponse> {
+export async function createPayment(input: NewPaymentInput): Promise<PaymentResponse> {
+  await ensurePaymentIndexes();
   const now = new Date();
   const doc: PaymentDocument = {
-    ...input,
+    userId: input.userId,
+    userName: input.userName,
+    ...(input.userEmail ? { userEmail: input.userEmail } : {}),
+    amount: input.amount,
     currency: "BDT",
-    status: "unpaid",
+    provider: input.provider,
+    status: "pending",
     createdAt: now,
     updatedAt: now,
   };
@@ -64,21 +108,24 @@ export async function createPayment(input: CreatePaymentInput): Promise<PaymentR
   return toResponse({ ...doc, _id: result.insertedId });
 }
 
-/** Saves an unpaid payment record created during SSLCommerz init. */
+/** Saves a pending payment record created during SSLCommerz init. */
 export async function createInitPayment(input: {
   userId: string;
   userName: string;
+  userEmail?: string;
   amount: number;
   tranId: string;
 }): Promise<PaymentResponse> {
+  await ensurePaymentIndexes();
   const now = new Date();
   const doc: PaymentDocument = {
     userId: input.userId,
     userName: input.userName,
+    ...(input.userEmail ? { userEmail: input.userEmail } : {}),
     amount: input.amount,
     currency: "BDT",
     provider: "sslcommerz",
-    status: "unpaid",
+    status: "pending",
     tranId: input.tranId,
     createdAt: now,
     updatedAt: now,
@@ -88,20 +135,41 @@ export async function createInitPayment(input: {
   return toResponse({ ...doc, _id: result.insertedId });
 }
 
-/** Returns paid funding/payment records for the funding page (newest first). */
-export async function getPayments(): Promise<PaymentResponse[]> {
-  const docs = await collection().find({ status: "paid" }).sort({ createdAt: -1 }).toArray();
-  return docs.map(toResponse);
+/**
+ * Returns paid funding records for the funding table (newest first).
+ * Projects only the safe fields - userId, userEmail, tranId and status
+ * internals never leave the server through this endpoint.
+ */
+export async function getPayments(): Promise<FundingRecordResponse[]> {
+  const docs = await collection()
+    .find(
+      { status: "paid" },
+      { projection: { userName: 1, amount: 1, currency: 1, provider: 1, createdAt: 1 } },
+    )
+    .sort({ createdAt: -1 })
+    .toArray();
+  return docs.map((doc) => ({
+    _id: doc._id?.toString() ?? "",
+    userName: doc.userName,
+    amount: doc.amount,
+    currency: doc.currency,
+    provider: doc.provider,
+    createdAt: doc.createdAt.toISOString(),
+  }));
 }
 
-/** Updates a payment status by transaction id (used by SSLCommerz callbacks). */
+/**
+ * Records a failed/cancelled callback by transaction id.
+ * Atomic and safe: a payment that is already "paid" is never overwritten
+ * (duplicate or late failure callbacks are no-ops).
+ */
 export async function updatePaymentStatusByTranId(
   tranId: string,
-  status: "paid" | "failed" | "unpaid",
+  status: "failed" | "cancelled",
 ): Promise<void> {
   if (!tranId) return;
   await collection().updateOne(
-    { tranId },
+    { tranId, status: { $ne: "paid" } },
     { $set: { status, updatedAt: new Date() } },
   );
 }
@@ -118,6 +186,7 @@ export async function initiateSslCommerzPayment(input: InitPaymentInput): Promis
   const saved = await createInitPayment({
     userId: input.userId,
     userName: input.name,
+    userEmail: input.email,
     amount: input.amount,
     tranId,
   });
@@ -163,8 +232,11 @@ export async function initiateSslCommerzPayment(input: InitPaymentInput): Promis
   const apiResponse = (await getSSLCommerzInstance().init(data)) as { GatewayPageURL?: string };
   const gatewayUrl = apiResponse?.GatewayPageURL;
 
-  console.log("[payment/init] SSLCommerz response:", apiResponse);
-  console.log("[payment/init] GatewayPageURL:", gatewayUrl);
+  // Log only safe fields - the raw gateway response carries a sessionkey
+  // and must never be printed or returned to clients.
+  console.log("[payment/init] gateway response:", {
+    hasGatewayPageURL: typeof gatewayUrl === "string" && gatewayUrl !== "",
+  });
 
   if (typeof gatewayUrl !== "string" || !gatewayUrl) {
     throw new AppError(502, "Payment gateway did not return a checkout URL.");
@@ -173,24 +245,165 @@ export async function initiateSslCommerzPayment(input: InitPaymentInput): Promis
   return { tranId, gatewayUrl, raw: apiResponse };
 }
 
-/** Validates SSLCommerz success callback and marks payment paid when valid. */
-export async function verifySslCommerzSuccess(
-  payload: PaymentSuccessPayload,
-): Promise<{ isValid: boolean; tranId: string }> {
-  const validationRes = await (
+/** Relevant fields of an official SSLCommerz validation-API response. */
+interface GatewayValidationResult {
+  status?: string;
+  tran_id?: string;
+  amount?: string | number;
+  currency?: string;
+}
+
+/** Outcome of the shared local-vs-gateway verification. */
+export interface PaymentVerificationResult {
+  isValid: boolean;
+  /** Machine-readable reason when invalid (logged, never sent to users). */
+  reason?: string;
+  /** Transaction id to surface/redirect with. */
+  tranId: string;
+  /** True when the payment was already PAID (duplicate callback). */
+  alreadyPaid: boolean;
+}
+
+// Server-generated transaction ids look like "txn_<uuid>".
+const TRAN_ID_PATTERN = /^txn_[a-zA-Z0-9_-]+$/;
+
+function invalidVerification(tranId: string, reason: string): PaymentVerificationResult {
+  return { isValid: false, reason, tranId, alreadyPaid: false };
+}
+
+function normalizeAmount(value: unknown): number | null {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return null;
+  return Math.round(amount * 100) / 100;
+}
+
+/** Calls the official SSLCommerz validation API (never the callback payload). */
+async function callGatewayValidation(valId: string): Promise<GatewayValidationResult | null> {
+  const validatePromise = (
     getSSLCommerzInstance() as unknown as {
-      validate: (data: { val_id: string }) => Promise<{ status?: string }>;
+      validate: (data: { val_id: string }) => Promise<GatewayValidationResult>;
     }
-  ).validate({ val_id: payload.valId });
+  ).validate({ val_id: valId });
 
-  console.log("[payment/success] validation response:", validationRes);
+  // Bound the wait so callbacks/IPNs never hang when the gateway is slow
+  // or unreachable (the library's fetch has no timeout of its own).
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), 15_000);
+  });
 
-  const isValid = validationRes.status === "VALID" || validationRes.status === "VALIDATED";
-  if (isValid) {
-    await updatePaymentStatusByTranId(payload.tranId, "paid");
+  try {
+    const response = await Promise.race([validatePromise, timeout]);
+    if (!response || response instanceof Error) {
+      console.error("[payment] gateway validation failed or timed out.");
+      return null;
+    }
+    console.log("[payment] gateway validation response:", {
+      status: response.status,
+      tran_id: response.tran_id,
+      amount: response.amount,
+      currency: response.currency,
+    });
+    return response;
+  } catch (error) {
+    // Log the message only - never the full error object, which could
+    // embed the validation URL (it carries store credentials as query).
+    console.error(
+      "[payment] gateway validation request failed:",
+      error instanceof Error ? error.message : "unknown error",
+    );
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Validates SSLCommerz transaction data against the local record and
+ * marks it PAID atomically. Shared by the success callback and the IPN
+ * so verification logic is never duplicated.
+ *
+ * Checks (all must pass):
+ *  1. gateway validation status is VALID/VALIDATED,
+ *  2. validated gateway tran_id matches the callback tran_id (if given),
+ *  3. a local payment exists for that tran_id,
+ *  4. validated amount equals the locally stored amount,
+ *  5. validated currency equals the locally stored currency.
+ *
+ * Idempotent: an already-PAID payment is reported as `alreadyPaid` and
+ * never reprocessed or counted twice; the paid update itself only matches
+ * non-paid records, so concurrent callbacks cannot double-count.
+ */
+export async function applyValidatedGatewayResult(
+  gateway: GatewayValidationResult,
+  expectedTranId?: string,
+): Promise<PaymentVerificationResult> {
+  const status = typeof gateway.status === "string" ? gateway.status.trim().toUpperCase() : "";
+  if (status !== "VALID" && status !== "VALIDATED") {
+    return invalidVerification(expectedTranId ?? "", "gateway validation status is not VALID");
   }
 
-  return { isValid, tranId: payload.tranId };
+  const gatewayTranId = typeof gateway.tran_id === "string" ? gateway.tran_id.trim() : "";
+  if (!TRAN_ID_PATTERN.test(gatewayTranId)) {
+    return invalidVerification(expectedTranId ?? "", "validated gateway tran_id is missing or invalid");
+  }
+  if (expectedTranId && expectedTranId !== gatewayTranId) {
+    return invalidVerification(gatewayTranId, "tran_id mismatch between callback and gateway validation");
+  }
+
+  const local = await collection().findOne({ tranId: gatewayTranId });
+  if (!local) {
+    return invalidVerification(gatewayTranId, "no local payment for the validated tran_id");
+  }
+
+  const gatewayAmount = normalizeAmount(gateway.amount);
+  const localAmount = normalizeAmount(local.amount);
+  if (gatewayAmount === null || localAmount === null || gatewayAmount !== localAmount) {
+    return invalidVerification(gatewayTranId, "amount mismatch between gateway and local record");
+  }
+
+  const gatewayCurrency = typeof gateway.currency === "string" ? gateway.currency.trim().toUpperCase() : "";
+  const localCurrency = typeof local.currency === "string" ? local.currency.trim().toUpperCase() : "";
+  if (!gatewayCurrency || gatewayCurrency !== localCurrency) {
+    return invalidVerification(gatewayTranId, "currency mismatch between gateway and local record");
+  }
+
+  if (local.status === "paid") {
+    // Duplicate success callback/IPN: already counted, do nothing.
+    return { isValid: true, tranId: gatewayTranId, alreadyPaid: true };
+  }
+
+  // Atomic flip to paid: only one concurrent callback can win this update.
+  const now = new Date();
+  const update = await collection().updateOne(
+    { tranId: gatewayTranId, status: { $ne: "paid" } },
+    { $set: { status: "paid", paidAt: now, updatedAt: now } },
+  );
+  if (update.modifiedCount === 0) {
+    const current = await collection().findOne({ tranId: gatewayTranId, status: "paid" });
+    if (current) {
+      return { isValid: true, tranId: gatewayTranId, alreadyPaid: true };
+    }
+    return invalidVerification(gatewayTranId, "payment record could not be updated");
+  }
+
+  return { isValid: true, tranId: gatewayTranId, alreadyPaid: false };
+}
+
+/**
+ * Full secure verification: asks the official SSLCommerz validation API
+ * about `val_id`, then applies the local-record checks above. The callback
+ * payload itself is never trusted as proof of payment.
+ */
+export async function verifyAndMarkPaid(payload: {
+  tranId?: string;
+  valId: string;
+}): Promise<PaymentVerificationResult> {
+  const gateway = await callGatewayValidation(payload.valId);
+  if (!gateway) {
+    return invalidVerification(payload.tranId ?? "", "gateway validation request failed");
+  }
+  return applyValidatedGatewayResult(gateway, payload.tranId);
 }
 
 export async function initiatePayment(): Promise<void> {
