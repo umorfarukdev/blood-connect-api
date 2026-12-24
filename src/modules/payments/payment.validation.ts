@@ -29,7 +29,7 @@ function throwIfErrors(errors: FieldErrors): void {
 
 /**
  * Validates a POST body for saving a payment. Returns only whitelisted
- * fields — `status`, `currency`, `_id` and timestamps sent by the client
+ * fields - `status`, `currency`, `_id` and timestamps sent by the client
  * are ignored (the service always creates the record as "unpaid" / "BDT").
  *
  * TODO(JWT): identity (userId/userName) currently comes from the request
@@ -85,4 +85,70 @@ export function parseCreatePayment(body: unknown): CreatePaymentInput {
     amount,
     provider: provider as PaymentProvider,
   };
+}
+
+/** Validated input for starting a SSLCommerz payment session. */
+export interface InitPaymentInput {
+  userId: string;
+  name: string;
+  email: string;
+  amount: number;
+  currency: string;
+  organizationName: string;
+}
+
+/**
+ * Normalizes and validates the payment-init payload.
+ * Keeps defaults tolerant (matches existing behavior) but enforces amount.
+ */
+export function parseInitPayment(body: unknown): InitPaymentInput {
+  const data = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+
+  const amount = Number(data.amount);
+  if (!Number.isFinite(amount) || amount < MIN_AMOUNT || amount > MAX_AMOUNT) {
+    throw new AppError(400, `amount must be between ${MIN_AMOUNT} and ${MAX_AMOUNT}.`);
+  }
+
+  const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : "Customer Name";
+  const email =
+    typeof data.email === "string" && data.email.trim() ? data.email.trim() : "customer@example.com";
+  const currency =
+    typeof data.currency === "string" && data.currency.trim() ? data.currency.trim() : "BDT";
+  const organizationName =
+    typeof data.organizationName === "string" && data.organizationName.trim()
+      ? data.organizationName.trim()
+      : "BloodConnect Funding";
+  const userId = typeof data.userId === "string" ? data.userId.trim() : "";
+
+  return {
+    userId,
+    name,
+    email,
+    amount: Math.round(amount * 100) / 100,
+    currency,
+    organizationName,
+  };
+}
+
+/** Validated payload from SSLCommerz success callback. */
+export interface PaymentSuccessPayload {
+  tranId: string;
+  valId: string;
+}
+
+/** Validates the SSLCommerz success callback payload (tran_id and val_id). */
+export function parsePaymentSuccessPayload(body: unknown): PaymentSuccessPayload {
+  const data = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+
+  const tranId = typeof data.tran_id === "string" ? data.tran_id.trim() : "";
+  const valId = typeof data.val_id === "string" ? data.val_id.trim() : "";
+
+  if (!tranId || !/^txn_[a-zA-Z0-9-]+$/.test(tranId)) {
+    throw new AppError(400, "Invalid payment callback: tran_id is missing or invalid.");
+  }
+  if (!valId) {
+    throw new AppError(400, "Invalid payment callback: val_id is missing.");
+  }
+
+  return { tranId, valId };
 }

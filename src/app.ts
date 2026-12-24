@@ -6,6 +6,8 @@ import { errorHandler, notFoundHandler } from './middlewares/error-handler.ts';
 
 const app: Express = express();
 
+app.use(express.urlencoded({ extended: true }));
+
 
 app.use(express.json());
 app.use(cors());

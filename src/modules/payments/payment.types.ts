@@ -14,8 +14,8 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 /** Shape stored in MongoDB (collection: payments). */
 export interface PaymentDocument {
   _id?: ObjectId;
-  /** Payer. Pre-JWT this comes from the validated body — see TODO(JWT). */
-  userId: ObjectId;
+  /** Payer. Pre-JWT this comes from the validated body - see TODO(JWT). */
+  userId: ObjectId | string;
   userName: string;
   /** Contribution amount in BDT. */
   amount: number;
@@ -23,6 +23,7 @@ export interface PaymentDocument {
   provider: PaymentProvider;
   /** Server-set on create; clients can never supply or change it. */
   status: PaymentStatus;
+  tranId?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -36,6 +37,7 @@ export interface PaymentResponse {
   currency: string;
   provider: PaymentProvider;
   status: PaymentStatus;
+  tranId?: string;
   createdAt: string;
   updatedAt: string;
 }
