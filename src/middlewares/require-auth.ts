@@ -2,8 +2,9 @@ import type { NextFunction, Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { db } from "../config/db.ts";
 import { AppError } from "../lib/app-error.ts";
+import { verifyJwtToken } from "./verifyAuth.ts";
 
-/** Authenticated user attached by requireAuth (from Better Auth session). */
+/** Authenticated user attached by requireAuth (from a verified JWT or Better Auth session). */
 export interface AuthUser {
   id: string;
   role: "admin" | "volunteer" | "donor";
@@ -69,12 +70,8 @@ function readSessionToken(req: Request): string | undefined {
     }
   }
 
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice("Bearer ".length).trim();
-    if (token) return token;
-  }
-
+  // Bearer JWTs are handled by requireAuth's JWT path (see verifyAuth.ts);
+  // only the session-token header falls through to the DB lookup here.
   const headerToken = req.headers["x-session-token"];
   if (typeof headerToken === "string" && headerToken.trim()) {
     return headerToken.trim();
@@ -122,12 +119,53 @@ async function findUserBySessionUserId(userId: string | ObjectId): Promise<UserD
 }
 
 /**
- * Verifies the signed-in user from the existing Better Auth session stored in MongoDB.
- * (No JWT.) Reads the Better Auth session cookie/token, validates expiry server-side,
- * then loads the current user record.
+ * Builds the attached auth user from the DB record.
+ * Role/status always come from MongoDB (never from client input or token
+ * claims), so blocked users and role changes are enforced immediately.
+ */
+function toAuthUser(user: UserDoc): AuthUser {
+  return {
+    id: typeof user._id === "string" ? user._id : (user._id as ObjectId).toString(),
+    role: normalizeRole(user.role),
+    status: isBlockedUser(user) ? "blocked" : "active",
+    name: typeof user.name === "string" ? user.name : "",
+    email: typeof user.email === "string" ? user.email : "",
+  };
+}
+
+/**
+ * Verifies the signed-in user for protected routes.
+ *
+ * 1. Preferred: a Bearer JWT issued by Better Auth's `jwt()` plugin, verified
+ *    server-side against the app's JWKS (see verifyAuth.ts).
+ * 2. Fallback: the existing Better Auth session cookie stored in MongoDB.
+ *
+ * In both cases the user record is loaded from MongoDB so role/status checks
+ * (requireActiveUser / requireRole) reflect the current database state.
  */
 export async function requireAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
   try {
+    const authHeader = req.headers.authorization;
+
+    // --- Path 1: Bearer JWT (sent by the web app on every API call) ---
+    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+      const token = authHeader.slice("Bearer ".length).trim();
+      const claims = token ? await verifyJwtToken(token) : null;
+      if (!claims) {
+        throw new AppError(401, "Your session has expired. Please sign in again.");
+      }
+
+      const user = await findUserBySessionUserId(claims.id);
+      if (!user || !user._id) {
+        throw new AppError(401, "User account not found. Please sign in again.");
+      }
+
+      req.authUser = toAuthUser(user);
+      next();
+      return;
+    }
+
+    // --- Path 2: Better Auth session cookie (fallback) ---
     const rawToken = readSessionToken(req);
     if (!rawToken) {
       throw new AppError(401, "Authentication required. Please sign in.");
@@ -155,13 +193,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       throw new AppError(401, "User account not found. Please sign in again.");
     }
 
-    req.authUser = {
-      id: typeof user._id === "string" ? user._id : user._id.toString(),
-      role: normalizeRole(user.role),
-      status: isBlockedUser(user) ? "blocked" : "active",
-      name: typeof user.name === "string" ? user.name : "",
-      email: typeof user.email === "string" ? user.email : "",
-    };
+    req.authUser = toAuthUser(user);
 
     next();
   } catch (error) {

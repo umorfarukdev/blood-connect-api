@@ -23,5 +23,6 @@ paymentsRouter.post("/success", paymentSuccessHandler);
 paymentsRouter.post("/fail", paymentFailHandler);
 paymentsRouter.post("/failure", paymentFailHandler);
 paymentsRouter.post("/cancel", paymentCancelHandler);
+paymentsRouter.post("/ipn", paymentSuccessHandler); // IPN is not protected, as it is called by SSLCommerz server.
 
 export default paymentsRouter;
