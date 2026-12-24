@@ -57,7 +57,7 @@ export interface DonationRequestListQuery {
 }
 
 export interface MyDonationRequestsQuery {
-  requesterId?: ObjectId;
+  requesterId?: string;
   requesterEmail?: string;
   page: number;
   limit: number;
@@ -173,23 +173,28 @@ function throwIfErrors(errors: FieldErrors): void {
 /**
  * Validates a POST body and returns only whitelisted fields.
  * `status` and `role` sent by the client are ignored (status is set to
- * "pending" by the server). See the JWT note in the controller: after JWT
- * is added, requester identity must come from the verified token instead.
+ * "pending" by the server). Requester identity comes from the verified
+ * Better Auth session (server-side), never from the client body.
  */
-export function parseCreateDonationRequest(body: unknown): CreateDonationRequestInput {
+export function parseCreateDonationRequest(
+  body: unknown,
+  identity: { requesterId: string; requesterName: string; requesterEmail: string },
+): CreateDonationRequestInput {
   const data = asRecord(body, "Request body must be a JSON object.");
   const errors: FieldErrors = {};
 
-  let requesterId: ObjectId | undefined;
-  if (isValidObjectIdString(data.requesterId)) {
-    requesterId = new ObjectId(data.requesterId);
-  } else {
-    errors.requesterId = "requesterId must be a valid MongoDB ObjectId.";
+  if (!isValidObjectIdString(identity.requesterId)) {
+    throw new AppError(401, "Authenticated user id is invalid.");
   }
 
-  const requesterEmail = readRequiredString(data, "requesterEmail", errors, 254);
-  if (requesterEmail !== "" && !EMAIL_PATTERN.test(requesterEmail)) {
-    errors.requesterEmail = "requesterEmail must be a valid email address.";
+  const requesterEmail = identity.requesterEmail.trim().toLowerCase();
+  if (!EMAIL_PATTERN.test(requesterEmail)) {
+    throw new AppError(400, "Your account email is invalid. Please sign in again.");
+  }
+
+  const requesterName = identity.requesterName.trim();
+  if (!requesterName) {
+    throw new AppError(400, "Your account name is missing. Please update your profile.");
   }
 
   const bloodGroup = readBloodGroup(data.bloodGroup, "bloodGroup", errors);
@@ -197,9 +202,9 @@ export function parseCreateDonationRequest(body: unknown): CreateDonationRequest
   const donationTimeRaw = readRequiredString(data, "donationTime", errors, 5);
 
   const input: CreateDonationRequestInput = {
-    requesterId: requesterId ?? new ObjectId(),
-    requesterName: readRequiredString(data, "requesterName", errors, 100),
-    requesterEmail: requesterEmail.toLowerCase(),
+    requesterId: new ObjectId(identity.requesterId),
+    requesterName,
+    requesterEmail,
     recipientName: readRequiredString(data, "recipientName", errors, 100),
     bloodGroup: bloodGroup ?? "A+",
     district: readRequiredString(data, "district", errors, 100),
@@ -418,44 +423,12 @@ export function parseDonationRequestListQuery(query: unknown): DonationRequestLi
 }
 
 /**
- * Query for GET /my-requests. Pre-JWT this filters by a client-supplied
- * requesterId or requesterEmail (filtering only, not authorization).
- * After JWT is added this must use the verified token user instead.
+ * Query for GET /my-requests. Identity comes from the verified session, not query params.
  */
-export function parseMyDonationRequestsQuery(query: unknown): MyDonationRequestsQuery {
+export function parseMyDonationRequestsQuery(query: unknown): Pick<MyDonationRequestsQuery, "page" | "limit"> {
   const data = asRecord(query, "Query must be an object.");
   const errors: FieldErrors = {};
-
-  const requesterIdRaw = readQueryString(data.requesterId, "requesterId", errors);
-  let requesterId: ObjectId | undefined;
-  if (requesterIdRaw !== undefined) {
-    if (isValidObjectIdString(requesterIdRaw)) {
-      requesterId = new ObjectId(requesterIdRaw);
-    } else {
-      errors.requesterId = "requesterId must be a valid MongoDB ObjectId.";
-    }
-  }
-
-  const requesterEmailRaw = readQueryString(data.requesterEmail, "requesterEmail", errors);
-  let requesterEmail: string | undefined;
-  if (requesterEmailRaw !== undefined) {
-    if (EMAIL_PATTERN.test(requesterEmailRaw)) {
-      requesterEmail = requesterEmailRaw.toLowerCase();
-    } else {
-      errors.requesterEmail = "requesterEmail must be a valid email address.";
-    }
-  }
-
   const { page, limit } = readPagination(data, errors);
-
   throwIfErrors(errors);
-
-  if (requesterId === undefined && requesterEmail === undefined) {
-    throw new AppError(
-      400,
-      "Provide requesterId or requesterEmail query parameter to fetch your requests.",
-    );
-  }
-
-  return { requesterId, requesterEmail, page, limit };
+  return { page, limit };
 }

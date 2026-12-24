@@ -2,24 +2,25 @@ import { Router } from "express";
 import {
   createPaymentHandler,
   getPaymentsHandler,
+  getPaymentStatsHandler,
   initiateSslCommerzPaymentHandler,
   paymentCancelHandler,
   paymentFailHandler,
   paymentSuccessHandler,
 } from "./payment.controller.ts";
+import { requireActiveUser, requireAuth } from "../../middlewares/require-auth.ts";
 
 const paymentsRouter = Router();
 
-// TODO(JWT): attach verifyAuth before protected payment handlers once real
-// auth/ownership rules are wired (init should run as the authenticated user).
-
 // Funding/payment records.
-paymentsRouter.post("/", createPaymentHandler);
+paymentsRouter.post("/", requireAuth, requireActiveUser, createPaymentHandler);
 paymentsRouter.get("/", getPaymentsHandler);
+paymentsRouter.get("/stats", requireAuth, getPaymentStatsHandler);
 
-// SSLCommerz flow.
-paymentsRouter.post("/init", initiateSslCommerzPaymentHandler);
+// SSLCommerz flow. Init is protected (blocked users cannot initiate funding).
+paymentsRouter.post("/init", requireAuth, requireActiveUser, initiateSslCommerzPaymentHandler);
 paymentsRouter.post("/success", paymentSuccessHandler);
+paymentsRouter.post("/fail", paymentFailHandler);
 paymentsRouter.post("/failure", paymentFailHandler);
 paymentsRouter.post("/cancel", paymentCancelHandler);
 

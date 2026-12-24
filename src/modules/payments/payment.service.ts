@@ -204,3 +204,105 @@ export async function getPaymentStatus(): Promise<void> {
 export async function verifyPaymentCallback(): Promise<void> {
   throw new AppError(501, NOT_IMPLEMENTED);
 }
+export type PaymentStatsPeriod = "daily" | "weekly" | "monthly";
+
+export interface PaymentStats {
+  period: PaymentStatsPeriod;
+  totalPaidAmount: number;
+  totalPaidCount: number;
+  series: Array<{ label: string; amount: number; count: number }>;
+}
+
+function pPeriodStart(period: PaymentStatsPeriod): Date {
+  const now = new Date();
+  const start = new Date(now);
+  if (period === "daily") {
+    start.setUTCDate(now.getUTCDate() - 6);
+    start.setUTCHours(0, 0, 0, 0);
+  } else if (period === "weekly") {
+    start.setUTCDate(now.getUTCDate() - 7 * 7);
+    start.setUTCHours(0, 0, 0, 0);
+  } else {
+    start.setUTCMonth(now.getUTCMonth() - 5, 1);
+    start.setUTCHours(0, 0, 0, 0);
+  }
+  return start;
+}
+
+function pBucketKey(date: Date, period: PaymentStatsPeriod): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  if (period === "monthly") return `${y}-${m}`;
+  return `${y}-${m}-${d}`;
+}
+
+function pBucketLabel(key: string, period: PaymentStatsPeriod): string {
+  if (period === "monthly") {
+    const [y, m] = key.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
+  }
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function pBuildBuckets(period: PaymentStatsPeriod): string[] {
+  const keys: string[] = [];
+  const now = new Date();
+  if (period === "daily") {
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      d.setUTCDate(d.getUTCDate() - i);
+      keys.push(pBucketKey(d, period));
+    }
+  } else if (period === "weekly") {
+    for (let i = 7; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      const day = d.getUTCDay();
+      const diffToMonday = (day + 6) % 7;
+      d.setUTCDate(d.getUTCDate() - diffToMonday - i * 7);
+      keys.push(pBucketKey(d, period));
+    }
+  } else {
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      keys.push(pBucketKey(d, period));
+    }
+  }
+  return keys;
+}
+
+export async function getPaymentStats(period: PaymentStatsPeriod): Promise<PaymentStats> {
+  const start = pPeriodStart(period);
+  // Only successfully verified/paid payments count.
+  const paidDocs = await collection().find({ status: "paid" }).toArray();
+  const totalPaidAmount = paidDocs.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+  const totalPaidCount = paidDocs.length;
+
+  const buckets = pBuildBuckets(period);
+  const map = new Map<string, { amount: number; count: number }>();
+  for (const k of buckets) map.set(k, { amount: 0, count: 0 });
+
+  for (const doc of paidDocs) {
+    const paidAtRaw = (doc as unknown as { paidAt?: Date }).paidAt;
+    const paidAt = paidAtRaw instanceof Date ? paidAtRaw : (doc.createdAt instanceof Date ? doc.createdAt : new Date(String(doc.createdAt)));
+    if (paidAt < start) continue;
+    let key: string;
+    if (period === "weekly") {
+      const d = new Date(Date.UTC(paidAt.getUTCFullYear(), paidAt.getUTCMonth(), paidAt.getUTCDate()));
+      const day = d.getUTCDay();
+      const diffToMonday = (day + 6) % 7;
+      d.setUTCDate(d.getUTCDate() - diffToMonday);
+      key = pBucketKey(d, period);
+    } else {
+      key = pBucketKey(paidAt, period);
+    }
+    const entry = map.get(key);
+    if (!entry) continue;
+    entry.amount += Number(doc.amount) || 0;
+    entry.count += 1;
+  }
+
+  const series = buckets.map((key) => ({ label: pBucketLabel(key, period), ...(map.get(key) ?? { amount: 0, count: 0 }) }));
+  return { period, totalPaidAmount, totalPaidCount, series };
+}

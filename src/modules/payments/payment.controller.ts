@@ -8,13 +8,16 @@ import {
 import {
   createPayment,
   getPayments,
+  getPaymentStats,
   getPaymentStatus,
   initiatePayment,
   initiateSslCommerzPayment,
   updatePaymentStatusByTranId,
   verifyPaymentCallback,
   verifySslCommerzSuccess,
+  type PaymentStatsPeriod,
 } from "./payment.service.ts";
+import { AppError } from "../../lib/app-error.ts";
 
 function getFrontendBase(): string {
   return (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/+$/, "");
@@ -43,7 +46,18 @@ export const getPaymentsHandler = asyncHandler(async (_req: Request, res: Respon
 export const initiateSslCommerzPaymentHandler = asyncHandler(
   async (req: Request, res: Response) => {
     console.log("[payment/init] received body:", req.body);
-    const input = parseInitPayment(req.body);
+    const authUser = req.authUser;
+    if (!authUser) {
+      res.status(401).json({ success: false, message: "Authentication required. Please sign in." });
+      return;
+    }
+    const input = parseInitPayment({
+      ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+      // Identity comes from verified Better Auth session.
+      userId: authUser.id,
+      name: authUser.name,
+      email: authUser.email,
+    });
     const result = await initiateSslCommerzPayment(input);
 
     res.status(200).json({
@@ -120,4 +134,16 @@ export const getPaymentStatusHandler = asyncHandler(async () => {
 
 export const verifyPaymentCallbackHandler = asyncHandler(async () => {
   await verifyPaymentCallback();
+});
+
+export const getPaymentStatsHandler = asyncHandler(async (req: Request, res: Response) => {
+  const user = req.authUser;
+  if (!user) throw new AppError(401, "Authentication required. Please sign in.");
+  if (user.role !== "admin" && user.role !== "volunteer") {
+    throw new AppError(403, "You do not have permission to view funding statistics.");
+  }
+  const raw = typeof req.query.period === "string" ? req.query.period : "monthly";
+  const period: PaymentStatsPeriod = raw === "daily" || raw === "weekly" || raw === "monthly" ? raw : "monthly";
+  const data = await getPaymentStats(period);
+  res.status(200).json({ success: true, data });
 });

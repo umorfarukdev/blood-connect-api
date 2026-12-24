@@ -4,24 +4,21 @@ import {
   deleteDonationRequestHandler,
   getDonationRequestByIdHandler,
   getDonationRequestsHandler,
+  getDonationRequestStatsHandler,
   getMyDonationRequestsHandler,
   updateDonationRequestHandler,
 } from "./donation-request.controller.ts";
+import { requireActiveUser, requireAuth } from "../../middlewares/require-auth.ts";
 
 const router = Router();
 
-// TODO(JWT): JWT is not implemented yet. When it is ready, create the auth
-// middleware (e.g. src/middlewares/require-auth.ts) and attach it before the
-// protected handlers below, e.g.:
-//   router.post("/", requireAuth, createDonationRequestHandler);
-// Until then these routes are intentionally unauthenticated.
-
-router.post("/", createDonationRequestHandler);
+router.post("/", requireAuth, requireActiveUser, createDonationRequestHandler);
 router.get("/", getDonationRequestsHandler);
-// "my-requests" must be declared before "/:id" so it is not parsed as an id.
-router.get("/my-requests", getMyDonationRequestsHandler);
+// "stats" and "my-requests" must be declared before "/:id" so they are not parsed as an id.
+router.get("/stats", requireAuth, getDonationRequestStatsHandler);
+router.get("/my-requests", requireAuth, getMyDonationRequestsHandler);
 router.get("/:id", getDonationRequestByIdHandler);
-router.patch("/:id", updateDonationRequestHandler);
-router.delete("/:id", deleteDonationRequestHandler);
+router.patch("/:id", requireAuth, requireActiveUser, updateDonationRequestHandler);
+router.delete("/:id", requireAuth, requireActiveUser, deleteDonationRequestHandler);
 
 export default router;

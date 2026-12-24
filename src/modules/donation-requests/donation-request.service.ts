@@ -1,4 +1,4 @@
-import type { Filter, ObjectId } from "mongodb";
+import { ObjectId, type Filter } from "mongodb";
 import { db } from "../../config/db.ts";
 import { AppError } from "../../lib/app-error.ts";
 import { escapeRegExp } from "../../lib/escape-regexp.ts";
@@ -125,59 +125,60 @@ export async function getDonationRequestById(
 export async function getMyDonationRequests(
   query: MyDonationRequestsQuery,
 ): Promise<DonationRequestListResult> {
-  // Pre-JWT: filter by the requested requesterId/email only.
-  // After JWT is added, this filter must come from the verified token user.
-  const filter: Filter<DonationRequestDocument> =
-    query.requesterId !== undefined
-      ? { requesterId: query.requesterId }
-      : { requesterEmail: query.requesterEmail ?? "" };
-
+  // Identity comes from the verified Better Auth session.
+  if (!query.requesterId || !ObjectId.isValid(query.requesterId)) {
+    throw new AppError(401, "Authenticated user id is invalid.");
+  }
+  const filter: Filter<DonationRequestDocument> = {
+    requesterId: new ObjectId(query.requesterId),
+  };
   return findWithPagination(filter, query.page, query.limit);
 }
+
+type AuthUserLike = {
+  id: string;
+  role: "admin" | "volunteer" | "donor";
+  status: "active" | "blocked";
+  name: string;
+  email: string;
+};
 
 export async function updateDonationRequest(
   id: ObjectId,
   patch: UpdateDonationRequestInput,
-  ownerRequesterId?: ObjectId,
-  role?: string,
+  authUser: AuthUserLike,
 ): Promise<DonationRequestResponse> {
-  // TODO(JWT): once JWT exists, derive owner and role from the verified token.
-  // For now, when requesterId is provided (donor/dashboard actions), enforce ownership.
   const existing = await collection().findOne({ _id: id });
   if (!existing) {
     throw new AppError(404, "Donation request not found.");
   }
 
-  // Role-based access control (role comes from the validated query, pre-JWT):
-  // - Admins can do anything.
-  // - Volunteers can only change the status (plus the donor info saved when
-  //   confirming a pending request) — never recipient/request fields.
-  // - Donors may only modify their own requests; without a requesterId the
-  //   only allowed action is confirming a pending donation.
-  const isAdmin = role === "admin";
-  const isVolunteer = role === "volunteer";
+  const isAdmin = authUser.role === "admin";
+  const isVolunteer = authUser.role === "volunteer";
+  const isOwner = existing.requesterId.toString() === authUser.id;
   const isConfirming = patch.status === "inprogress" && existing.status === "pending";
-  const confirmOnlyPatch = Object.keys(patch).every(
-    (key) => key === "status" || key === "donorName" || key === "donorEmail",
-  );
 
-  if (isVolunteer && !isAdmin) {
-    const volunteerKeys = isConfirming
+  // Volunteers can only update donation status (and when confirming pending, donor info is recorded).
+  if (isVolunteer) {
+    const allowedKeys = isConfirming
       ? ["status", "donorName", "donorEmail"]
       : ["status"];
-    const disallowed = Object.keys(patch).filter(
-      (key) => !volunteerKeys.includes(key),
-    );
+    const disallowed = Object.keys(patch).filter((key) => !allowedKeys.includes(key));
     if (disallowed.length > 0) {
       throw new AppError(403, "Volunteers can only update the donation status.");
     }
   } else if (!isAdmin) {
-    if (!ownerRequesterId) {
-      if (!isConfirming || !confirmOnlyPatch) {
-        throw new AppError(403, "requesterId is required for this action.");
+    // Donors: may only modify their own request, or confirm a pending request.
+    if (!isOwner) {
+      if (!isConfirming) {
+        throw new AppError(403, "You can only modify your own donation request.");
       }
-    } else if (existing.requesterId.toString() !== ownerRequesterId.toString()) {
-      throw new AppError(403, "You can only modify your own donation request.");
+      // Donor confirming someone else's pending request: only allow status + donor identity.
+      const confirmKeys = ["status", "donorName", "donorEmail"];
+      const disallowed = Object.keys(patch).filter((key) => !confirmKeys.includes(key));
+      if (disallowed.length > 0) {
+        throw new AppError(403, "You can only confirm this donation request.");
+      }
     }
   }
 
@@ -198,9 +199,16 @@ export async function updateDonationRequest(
     }
   }
 
+  const nextPatch: UpdateDonationRequestInput = { ...patch };
+  // When confirming a donation, record the authenticated donor identity from the server.
+  if (isConfirming && !isAdmin) {
+    nextPatch.donorName = authUser.name || nextPatch.donorName;
+    nextPatch.donorEmail = authUser.email || nextPatch.donorEmail;
+  }
+
   const updated = await collection().findOneAndUpdate(
     { _id: id },
-    { $set: { ...patch, updatedAt: new Date() } },
+    { $set: { ...nextPatch, updatedAt: new Date() } },
     { returnDocument: "after" },
   );
 
@@ -212,31 +220,19 @@ export async function updateDonationRequest(
 
 export async function deleteDonationRequest(
   id: ObjectId,
-  ownerRequesterId?: ObjectId,
-  role?: string,
+  authUser: AuthUserLike,
 ): Promise<DonationRequestResponse> {
-  // TODO(JWT): derive owner and role from verified token.
   const existing = await collection().findOne({ _id: id });
   if (!existing) {
     throw new AppError(404, "Donation request not found.");
   }
 
-  // Role-based access control (role comes from the validated query, pre-JWT):
-  // - Only admins can delete any request.
-  // - Volunteers can never delete requests (enforced here, not just in the UI).
-  // - Donors can only delete their own requests (requesterId required).
-  const isAdmin = role === "admin";
-  const isVolunteer = role === "volunteer";
-
-  if (isVolunteer && !isAdmin) {
+  if (authUser.role === "volunteer") {
     throw new AppError(403, "Volunteers cannot delete donation requests.");
   }
 
-  if (!isAdmin) {
-    if (!ownerRequesterId) {
-      throw new AppError(403, "requesterId is required to delete a donation request.");
-    }
-    if (existing.requesterId.toString() !== ownerRequesterId.toString()) {
+  if (authUser.role !== "admin") {
+    if (existing.requesterId.toString() !== authUser.id) {
       throw new AppError(403, "You can only delete your own donation request.");
     }
   }
@@ -246,4 +242,116 @@ export async function deleteDonationRequest(
     throw new AppError(404, "Donation request not found.");
   }
   return toResponse(deleted);
+}
+export type StatsPeriod = "daily" | "weekly" | "monthly";
+
+export interface DonationRequestStats {
+  period: StatsPeriod;
+  total: number;
+  byStatus: { pending: number; inprogress: number; done: number; canceled: number };
+  series: Array<{ label: string; total: number; pending: number; inprogress: number; done: number; canceled: number }>;
+}
+
+function periodStart(period: StatsPeriod): Date {
+  const now = new Date();
+  const start = new Date(now);
+  if (period === "daily") {
+    start.setUTCDate(now.getUTCDate() - 6);
+    start.setUTCHours(0, 0, 0, 0);
+  } else if (period === "weekly") {
+    start.setUTCDate(now.getUTCDate() - 7 * 7);
+    start.setUTCHours(0, 0, 0, 0);
+  } else {
+    start.setUTCMonth(now.getUTCMonth() - 5, 1);
+    start.setUTCHours(0, 0, 0, 0);
+  }
+  return start;
+}
+
+function bucketKey(date: Date, period: StatsPeriod): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  if (period === "monthly") return `${y}-${m}`;
+  return `${y}-${m}-${d}`;
+}
+
+function bucketLabel(key: string, period: StatsPeriod): string {
+  if (period === "monthly") {
+    const [y, m] = key.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
+  }
+  const [y, m, d] = key.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.toLocaleString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function buildBuckets(period: StatsPeriod): string[] {
+  const keys: string[] = [];
+  const now = new Date();
+  if (period === "daily") {
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      d.setUTCDate(d.getUTCDate() - i);
+      keys.push(bucketKey(d, period));
+    }
+  } else if (period === "weekly") {
+    for (let i = 7; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      const day = d.getUTCDay();
+      const diffToMonday = (day + 6) % 7;
+      d.setUTCDate(d.getUTCDate() - diffToMonday - i * 7);
+      keys.push(bucketKey(d, period));
+    }
+  } else {
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      keys.push(bucketKey(d, period));
+    }
+  }
+  return keys;
+}
+
+export async function getDonationRequestStats(period: StatsPeriod): Promise<DonationRequestStats> {
+  const start = periodStart(period);
+  const docs = await collection()
+    .find({ createdAt: { $gte: start } }, { projection: { status: 1, createdAt: 1 } })
+    .toArray();
+
+  const allDocs = await collection().find({}, { projection: { status: 1 } }).toArray();
+  const byStatus = { pending: 0, inprogress: 0, done: 0, canceled: 0 };
+  for (const doc of allDocs) {
+    const s = doc.status;
+    if (s === "pending" || s === "inprogress" || s === "done" || s === "canceled") byStatus[s] += 1;
+  }
+
+  const buckets = buildBuckets(period);
+  const map = new Map<string, { total: number; pending: number; inprogress: number; done: number; canceled: number }>();
+  for (const k of buckets) map.set(k, { total: 0, pending: 0, inprogress: 0, done: 0, canceled: 0 });
+
+  for (const doc of docs) {
+    const createdAt = doc.createdAt instanceof Date ? doc.createdAt : new Date(String(doc.createdAt));
+    let key: string;
+    if (period === "weekly") {
+      const d = new Date(Date.UTC(createdAt.getUTCFullYear(), createdAt.getUTCMonth(), createdAt.getUTCDate()));
+      const day = d.getUTCDay();
+      const diffToMonday = (day + 6) % 7;
+      d.setUTCDate(d.getUTCDate() - diffToMonday);
+      key = bucketKey(d, period);
+    } else {
+      key = bucketKey(createdAt, period);
+    }
+    const entry = map.get(key);
+    if (!entry) continue;
+    entry.total += 1;
+    const s = doc.status;
+    if (s === "pending" || s === "inprogress" || s === "done" || s === "canceled") entry[s] += 1;
+  }
+
+  const series = buckets.map((key) => ({
+    label: bucketLabel(key, period),
+    ...(map.get(key) ?? { total: 0, pending: 0, inprogress: 0, done: 0, canceled: 0 }),
+  }));
+
+  return { period, total: allDocs.length, byStatus, series };
 }
