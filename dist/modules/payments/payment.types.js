@@ -1,3 +1,5 @@
+/// <reference path="../../types/sslcommerz-lts.d.ts" />
+import SSLCommerzPayment from "sslcommerz-lts";
 /** Gateways the funding checkout UI can pick. */
 export const PAYMENT_PROVIDERS = ["sslcommerz", "stripe"];
 /**

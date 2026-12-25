@@ -1,3 +1,6 @@
+/// <reference path="../../types/sslcommerz-lts.d.ts" />
+
+import SSLCommerzPayment from "sslcommerz-lts";
 import type { ObjectId } from "mongodb";
 
 /** Gateways the funding checkout UI can pick. */
