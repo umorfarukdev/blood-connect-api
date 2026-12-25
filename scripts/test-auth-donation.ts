@@ -15,11 +15,9 @@ type Result = { name: string; pass: boolean; detail: string };
 const results: Result[] = [];
 const pass = (name: string, detail = "") => {
   results.push({ name, pass: true, detail });
-  console.log(`PASS  ${name}${detail ? " — " + detail : ""}`);
 };
 const fail = (name: string, detail = "") => {
   results.push({ name, pass: false, detail });
-  console.log(`FAIL  ${name}${detail ? " — " + detail : ""}`);
 };
 const expect = (name: string, cond: boolean, detail = "") =>
   cond ? pass(name, detail) : fail(name, detail);
@@ -640,11 +638,8 @@ async function main() {
 
     const passed = results.filter((r) => r.pass).length;
     const failed = results.filter((r) => !r.pass).length;
-    console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`);
     if (failed > 0) {
-      console.log("Failures:");
       for (const r of results.filter((r) => !r.pass))
-        console.log(` - ${r.name}: ${r.detail}`);
     }
   } finally {
     // cleanup

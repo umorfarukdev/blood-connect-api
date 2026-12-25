@@ -17,9 +17,6 @@ try {
   const result = await db
     .collection("user")
     .updateOne({ email }, { $set: { role, updatedAt: new Date() } });
-  console.log(
-    `matched=${result.matchedCount} modified=${result.modifiedCount} -> ${email} is now "${role}"`,
-  );
 } finally {
   await client.close();
 }

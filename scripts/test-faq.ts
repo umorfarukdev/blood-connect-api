@@ -12,7 +12,6 @@ interface Case {
 }
 
 const threshold = getFaqThreshold();
-console.log(`FAQ_MIN_SCORE threshold: ${threshold}\n`);
 
 const cases: Case[] = [
   // Should hit FAQ (guest/common phrasings, incl. starter chips)
@@ -69,8 +68,5 @@ for (const testCase of cases) {
   const detail = match
     ? `${match.entry.id} @ ${match.score.toFixed(2)}`
     : `below threshold (top suggestions: ${suggestions.join(" | ") || "defaults"})`;
-  console.log(`${ok ? "PASS" : "FAIL"}  [${testCase.role ?? "guest"}] "${testCase.message}"`);
-  console.log(`      → ${got}: ${detail}`);
 }
-console.log(`\n${cases.length - failures}/${cases.length} passed`);
 process.exit(failures === 0 ? 0 : 1);
