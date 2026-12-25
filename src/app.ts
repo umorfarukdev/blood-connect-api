@@ -3,6 +3,7 @@ import cors from 'cors';
 import 'dotenv/config';
 import router from './routes/index.ts';
 import { errorHandler, notFoundHandler } from './middlewares/error-handler.ts';
+import { connectToMongoDB } from './config/db.ts';
 
 const app: Express = express();
 
@@ -48,8 +49,8 @@ app.use(
   }),
 );
 
-app.use("/api/v1", router);
-
+// Public health check (no DB dependency) so deployment/platform checks get a
+// clear response even before DB-backed routes are used.
 app.get("/", (_req: Request, res: Response) => {
   res.status(200).json({
     success: true,
@@ -58,6 +59,19 @@ app.get("/", (_req: Request, res: Response) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+// Ensure MongoDB is connected before handling API requests (important for Vercel
+// serverless cold starts). The connection is cached/idempotent.
+app.use("/api/v1", async (_req: Request, _res: Response, next) => {
+  try {
+    await connectToMongoDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.use("/api/v1", router);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
