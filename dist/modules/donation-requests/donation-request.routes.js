@@ -2,8 +2,9 @@ import { Router } from "express";
 import { createDonationRequestHandler, deleteDonationRequestHandler, getDonationRequestByIdHandler, getDonationRequestsHandler, getDonationRequestStatsHandler, getMyDonationRequestsHandler, updateDonationRequestHandler, } from "./donation-request.controller.js";
 import { requireActiveUser, requireAuth, optionalAuth, requireRole } from "../../middlewares/require-auth.js";
 const router = Router();
-// Only donors and admins may create requests (volunteers manage status only).
-router.post("/", requireAuth, requireActiveUser, requireRole("admin", "donor"), createDonationRequestHandler);
+// Donors and volunteers (and admins) may create their own requests. Blocked users
+// are rejected by requireActiveUser; the service also binds identity from JWT.
+router.post("/", requireAuth, requireActiveUser, requireRole("admin", "donor", "volunteer"), createDonationRequestHandler);
 // Public route: anonymous callers see only the pending list (enforced in the
 // controller); a valid Bearer JWT (optionalAuth) unlocks every status.
 router.get("/", optionalAuth, getDonationRequestsHandler);

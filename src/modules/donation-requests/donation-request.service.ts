@@ -125,11 +125,11 @@ export async function createDonationRequest(
   input: CreateDonationRequestInput,
   authUser: AuthUserLike,
 ): Promise<DonationRequestResponse> {
-  // Role-based access control (role comes from the verified JWT identity in
-  // req.authUser, loaded from MongoDB — never from client input):
-  // volunteers manage status only and can never create donation requests.
-  if (authUser.role === "volunteer") {
-    throw new AppError(403, "Volunteers cannot create donation requests.");
+  // Role/identity come from the verified JWT (loaded from MongoDB) — never from
+  // client input. Donors, volunteers, and admins may create their own requests.
+  // Blocked users are rejected by middleware; this is defense-in-depth.
+  if (authUser.status === "blocked") {
+    throw new AppError(403, "Your account is blocked. You cannot perform this action.");
   }
 
   const now = new Date();
@@ -246,15 +246,15 @@ export async function updateDonationRequest(
   const touchesDonorIdentity = patchKeys.includes("donorName") || patchKeys.includes("donorEmail");
 
   // --- 1. Field-level permissions (mass-assignment guard) ---
-  if (isVolunteer) {
-    // Volunteers manage the workflow status only — never recipient, donor
-    // identity, requester identity or any other protected information.
+  if (isVolunteer && !isOwner) {
+    // Volunteers can manage workflow status on others' requests, but cannot edit
+    // recipient/requester/donor identity or other protected fields there.
     if (patchKeys.some((key) => key !== "status")) {
       throw new AppError(403, "Volunteers can only update the donation status.");
     }
   } else if (!isAdmin) {
-    // Donors: edit their own request, confirm a pending request, or finish/
-    // cancel the donation they are personally assigned to. Nothing else.
+    // Donors and volunteer-owners: edit own request, confirm a pending request,
+    // or finish/cancel a donation they are personally assigned to. Nothing else.
     if (touchesDonorIdentity && !isConfirming) {
       throw new AppError(403, "Donor information can only be set when confirming a donation.");
     }
@@ -349,10 +349,7 @@ export async function deleteDonationRequest(
     throw new AppError(404, "Donation request not found.");
   }
 
-  if (authUser.role === "volunteer") {
-    throw new AppError(403, "Volunteers cannot delete donation requests.");
-  }
-
+  // Admins may delete any request. Donors/volunteers may delete only their own.
   if (authUser.role !== "admin") {
     if (existing.requesterId.toString() !== authUser.id) {
       throw new AppError(403, "You can only delete your own donation request.");
