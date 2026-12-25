@@ -9,7 +9,6 @@ let connectPromise = null;
 export async function connectToMongoDB() {
     if (!connectPromise) {
         connectPromise = client.connect().then((connectedClient) => {
-            console.log("You successfully connected to MongoDB!");
             return connectedClient;
         }).catch((err) => {
             // Allow retry on next request if the initial connect fails.

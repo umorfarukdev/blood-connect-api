@@ -179,10 +179,8 @@ export async function askChatbot(message, history, role) {
         const answer = await askAi(message, history);
         return { answer, source: "ai", suggestions };
     }
-    catch (error) {
+    catch {
         // 3) AI unavailable (missing key, quota, upstream down) → helpful fallback.
-        // Log server-side for ops; the user gets a friendly, non-leaky message.
-        console.error("[chatbot] AI unavailable, returning FAQ fallback:", error instanceof Error ? error.message : error);
         return { answer: FALLBACK_ANSWER, source: "fallback", suggestions };
     }
 }

@@ -36,9 +36,8 @@ function ensurePaymentIndexes() {
             },
         ])
             .then(() => undefined)
-            .catch((error) => {
+            .catch(() => {
             indexesReady = null; // retry on next call
-            console.error("[payment] failed to ensure payment indexes:", error);
         });
     }
     return indexesReady;
@@ -148,7 +147,6 @@ export async function initiateSslCommerzPayment(input) {
         amount: input.amount,
         tranId,
     });
-    console.log("[payment/init] saved payment record:", saved._id, saved.tranId);
     const data = {
         total_amount: input.amount,
         currency: input.currency,
@@ -179,18 +177,8 @@ export async function initiateSslCommerzPayment(input) {
         ship_postcode: 1000,
         ship_country: "Bangladesh",
     };
-    console.log("[payment/init] starting SSLCommerz init", {
-        storeId: process.env.SSLCOMMERZ_STORE_ID ? "(set)" : "(missing)",
-        storePass: process.env.SSLCOMMERZ_STORE_PASS ? "(set)" : "(missing)",
-        isLive: process.env.SSLCOMMERZ_STORE_IS_LIVE === "true",
-    });
     const apiResponse = (await getSSLCommerzInstance().init(data));
     const gatewayUrl = apiResponse?.GatewayPageURL;
-    // Log only safe fields - the raw gateway response carries a sessionkey
-    // and must never be printed or returned to clients.
-    console.log("[payment/init] gateway response:", {
-        hasGatewayPageURL: typeof gatewayUrl === "string" && gatewayUrl !== "",
-    });
     if (typeof gatewayUrl !== "string" || !gatewayUrl) {
         throw new AppError(502, "Payment gateway did not return a checkout URL.");
     }
@@ -219,21 +207,11 @@ async function callGatewayValidation(valId) {
     try {
         const response = await Promise.race([validatePromise, timeout]);
         if (!response || response instanceof Error) {
-            console.error("[payment] gateway validation failed or timed out.");
             return null;
         }
-        console.log("[payment] gateway validation response:", {
-            status: response.status,
-            tran_id: response.tran_id,
-            amount: response.amount,
-            currency: response.currency,
-        });
         return response;
     }
-    catch (error) {
-        // Log the message only - never the full error object, which could
-        // embed the validation URL (it carries store credentials as query).
-        console.error("[payment] gateway validation request failed:", error instanceof Error ? error.message : "unknown error");
+    catch {
         return null;
     }
     finally {

@@ -5,8 +5,9 @@ import { MongoClient } from "mongodb";
 
 const [email, role] = process.argv.slice(2);
 if (!email || !role) {
-  console.error("Usage: npx tsx scripts/set-user-role.ts <email> <role>");
-  process.exit(1);
+  throw new Error(
+    "Usage: npx tsx scripts/set-user-role.ts <email> <role>"
+  );
 }
 
 const client = new MongoClient(process.env.MONGODB_URI as string);

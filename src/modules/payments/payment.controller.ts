@@ -100,12 +100,6 @@ export const paymentSuccessHandler = async (req: Request, res: Response): Promis
   try {
     const payload = parsePaymentSuccessPayload(req.body);
     const result = await verifyAndMarkPaid({ tranId: payload.tranId, valId: payload.valId });
-    console.log("[payment/success] verification:", {
-      tranId: result.tranId || payload.tranId,
-      isValid: result.isValid,
-      alreadyPaid: result.alreadyPaid,
-      reason: result.reason,
-    });
 
     const redirectPath = result.isValid ? "/payment/success" : "/payment/failure";
     const redirectUrl = new URL(`${frontendBase}${redirectPath}`);
@@ -113,7 +107,6 @@ export const paymentSuccessHandler = async (req: Request, res: Response): Promis
     res.redirect(303, redirectUrl.toString());
     return;
   } catch (error) {
-    console.error("[payment/success] callback handling error:", error);
     const tranId = parseCallbackTranId(req.body);
     const redirectUrl = new URL(`${frontendBase}/payment/failure`);
     if (tranId) redirectUrl.searchParams.set("tran_id", tranId);
@@ -150,19 +143,12 @@ export const paymentIpnHandler = async (req: Request, res: Response): Promise<vo
     }
 
     const result = await verifyAndMarkPaid({ tranId, valId });
-    console.log("[payment/ipn] verification:", {
-      tranId: result.tranId || tranId,
-      isValid: result.isValid,
-      alreadyPaid: result.alreadyPaid,
-      reason: result.reason,
-    });
 
     res.status(result.isValid ? 200 : 400).json({
       success: result.isValid,
       message: result.isValid ? "IPN processed." : "Transaction could not be verified.",
     });
-  } catch (error) {
-    console.error("[payment/ipn] error:", error);
+  } catch {
     res.status(400).json({ success: false, message: "Invalid IPN payload." });
   }
 };
@@ -170,13 +156,12 @@ export const paymentIpnHandler = async (req: Request, res: Response): Promise<vo
 export const paymentFailHandler = async (req: Request, res: Response): Promise<void> => {
   const frontendBase = getFrontendBase();
   const tranId = parseCallbackTranId(req.body);
-  console.log("[payment/failure] callback received:", { tranId });
 
   try {
     // Guarded update: never overwrites an already-successful payment.
     if (tranId) await updatePaymentStatusByTranId(tranId, "failed");
-  } catch (error) {
-    console.error("[payment/failure] failed to update payment:", error);
+  } catch {
+    // Best-effort status update; redirect still informs the user.
   }
 
   const redirectUrl = new URL(`${frontendBase}/payment/failure`);
@@ -187,13 +172,12 @@ export const paymentFailHandler = async (req: Request, res: Response): Promise<v
 export const paymentCancelHandler = async (req: Request, res: Response): Promise<void> => {
   const frontendBase = getFrontendBase();
   const tranId = parseCallbackTranId(req.body);
-  console.log("[payment/cancel] callback received:", { tranId });
 
   try {
     // Guarded update: never overwrites an already-successful payment.
     if (tranId) await updatePaymentStatusByTranId(tranId, "cancelled");
-  } catch (error) {
-    console.error("[payment/cancel] failed to update payment:", error);
+  } catch {
+    // Best-effort status update; redirect still informs the user.
   }
 
   const redirectUrl = new URL(`${frontendBase}/payment/cancel`);
