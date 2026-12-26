@@ -4,10 +4,12 @@ import donationRequestRouter from "../modules/donation-requests/donation-request
 import donorRouter from "../modules/donors/donor.routes.js";
 import paymentRouter from "../modules/payments/payment.routes.js";
 import profileRouter from "../modules/profile/profile.routes.js";
+import userRouter from "../modules/users/user.routes.js";
 const router = Router();
 router.use("/donation-requests", donationRequestRouter);
 router.use("/donors", donorRouter);
 router.use("/payment", paymentRouter);
 router.use("/profile", profileRouter);
+router.use("/users", userRouter);
 router.use("/chatbot", chatbotRouter);
 export default router;
