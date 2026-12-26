@@ -70,9 +70,12 @@ function readBearerToken(req) {
  *    issuer, audience) — invalid/expired/tampered token → 401.
  * 3. Loads the authenticated user from MongoDB using the verified token
  *    identity (never from request bodies or headers).
- * 4. Rejects unknown users (401) and blocked users (403).
- * 5. Attaches the trusted database user to `req.authUser`.
+ * 4. Rejects unknown users (401).
+ * 5. Attaches the trusted database user to `req.authUser` (role/status from DB).
  * 6. Passes control to the next middleware.
+ *
+ * Blocked users are authenticated for read-only access; write/state-changing
+ * routes must also use `requireActiveUser` to reject blocked users.
  */
 export async function requireAuth(req, _res, next) {
     try {
@@ -88,11 +91,9 @@ export async function requireAuth(req, _res, next) {
         if (!user || !user._id) {
             throw new AppError(401, "User account not found. Please sign in again.");
         }
-        const authUser = toAuthUser(user);
-        if (authUser.status === "blocked") {
-            throw new AppError(403, "Your account is blocked. You cannot perform this action.");
-        }
-        req.authUser = authUser;
+        // Attach the DB-backed user (role/status from MongoDB). Blocked users are
+        // authenticated but read-only; requireActiveUser blocks write actions.
+        req.authUser = toAuthUser(user);
         next();
     }
     catch (error) {

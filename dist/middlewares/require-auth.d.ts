@@ -23,9 +23,12 @@ declare global {
  *    issuer, audience) — invalid/expired/tampered token → 401.
  * 3. Loads the authenticated user from MongoDB using the verified token
  *    identity (never from request bodies or headers).
- * 4. Rejects unknown users (401) and blocked users (403).
- * 5. Attaches the trusted database user to `req.authUser`.
+ * 4. Rejects unknown users (401).
+ * 5. Attaches the trusted database user to `req.authUser` (role/status from DB).
  * 6. Passes control to the next middleware.
+ *
+ * Blocked users are authenticated for read-only access; write/state-changing
+ * routes must also use `requireActiveUser` to reject blocked users.
  */
 export declare function requireAuth(req: Request, _res: Response, next: NextFunction): Promise<void>;
 /**
