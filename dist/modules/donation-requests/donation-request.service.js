@@ -133,13 +133,16 @@ export async function getDonationRequestById(id, viewer) {
     if (!doc) {
         throw new AppError(404, "Donation request not found.");
     }
-    // Donors can only access their own request or one they are assigned to.
-    // Admins/volunteers can access all (volunteers need request details to manage
-    // status; sensitive identity fields are still limited by the serializer).
-    if (!canViewPrivateFields(doc, viewer)) {
-        throw new AppError(403, "You do not have permission to view this donation request.");
+    // Owners/privileged/assigned donors get full details.
+    if (canViewPrivateFields(doc, viewer)) {
+        return toPrivateResponse(doc);
     }
-    return toPrivateResponse(doc);
+    // Authenticated active donors may view pending requests so they can confirm.
+    // Return public-safe fields only (no requester email/IDs or donor contact).
+    if (viewer.status === "active" && doc.status === "pending") {
+        return toPublicResponse(doc);
+    }
+    throw new AppError(403, "You do not have permission to view this donation request.");
 }
 export async function getMyDonationRequests(query) {
     // Identity comes from the verified Better Auth JWT (req.authUser).
